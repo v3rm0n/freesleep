@@ -1,5 +1,5 @@
 import { authenticate } from "../../server/auth.ts";
-import { resolveAccessToken } from "../../server/eightsleep_api/access_token.ts";
+import { withAccessToken } from "../../server/eightsleep_api/access_token.ts";
 import { EightSleepApiError } from "../../server/eightsleep_api/http.ts";
 import { getCurrentState } from "../../server/state.ts";
 import { define } from "../../utils.ts";
@@ -20,7 +20,7 @@ export const handler = define.handlers({
 			return new Response("Unauthorized", { status: 401 });
 		}
 		try {
-			const state = await getCurrentState(await resolveAccessToken(token));
+			const state = await withAccessToken(token, getCurrentState);
 			return Response.json(state);
 		} catch (error) {
 			if (error instanceof EightSleepApiError && error.isAuthRejection) {

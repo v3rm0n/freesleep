@@ -16,6 +16,7 @@ import {
 const AUTH_API_URL = "https://auth-api.8slp.net/v1/tokens";
 const APP_API_URL = "https://app-api.8slp.net/v1";
 const CLIENT_API_URL = "https://client-api.8slp.net/v1";
+const REQUEST_TIMEOUT_MS = 15_000;
 
 /** A non-2xx response from the Eight Sleep API. */
 export class EightSleepApiError extends Error {
@@ -34,21 +35,27 @@ export class EightSleepApiError extends Error {
  * `EightSleepApiError` on a non-2xx status instead of handing an error body to
  * the callers' schema parsers.
  */
-const request = async (
+export const request = async (
 	url: string,
 	accessToken?: AccessToken,
 	init: RequestInit = {},
 ): Promise<Response> => {
+	const headers = new Headers(init.headers);
+	if (init.body != null && !headers.has("Content-Type")) {
+		headers.set("Content-Type", "application/json");
+	}
+	if (accessToken) {
+		headers.set("Authorization", `Bearer ${accessToken.access_token}`);
+	}
+	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 	const response = await fetch(url, {
 		...init,
-		headers: {
-			"Content-Type": "application/json",
-			...(accessToken
-				? { Authorization: `Bearer ${accessToken.access_token}` }
-				: {}),
-		},
+		headers,
+		signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
 	});
 	if (!response.ok) {
+		// An abort can error the stream before cancellation. Preserve the status.
+		await response.body?.cancel().catch(() => undefined);
 		throw new EightSleepApiError(
 			response.status,
 			`${init.method ?? "GET"} ${url} failed with status ${response.status}`,
@@ -117,10 +124,15 @@ export const setTemperature = async (
 	accessToken: AccessToken,
 ): Promise<void> => {
 	console.log(`Setting heating level ${level} for ${userId}`);
-	await request(`${APP_API_URL}/users/${userId}/temperature`, accessToken, {
-		method: "PUT",
-		body: JSON.stringify({ currentLevel: level }),
-	});
+	const response = await request(
+		`${APP_API_URL}/users/${userId}/temperature`,
+		accessToken,
+		{
+			method: "PUT",
+			body: JSON.stringify({ currentLevel: level }),
+		},
+	);
+	await response.body?.cancel().catch(() => undefined);
 };
 
 export const currentDevice = (

@@ -9,7 +9,7 @@ import {
 	UserId,
 } from "./eightsleep_api/model/index.ts";
 import { openKv } from "./kv.ts";
-import type { SessionId } from "./session.ts";
+import { type SessionId, sessionFingerprint } from "./session.ts";
 
 // The graph allows 12 points per side; this only guards the 64 KiB KV value
 // limit against oversized API requests.
@@ -176,6 +176,6 @@ export const setSideExpectedState = async (
 		}
 	}
 	throw new Error(
-		`Could not save the schedule for ${id}: too many concurrent updates`,
+		`Could not save the schedule for session ${await sessionFingerprint(id)}: too many concurrent updates`,
 	);
 };

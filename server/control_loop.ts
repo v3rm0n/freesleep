@@ -1,8 +1,8 @@
 import { allCredentials } from "./credentials.ts";
-import { resolveAccessToken } from "./eightsleep_api/access_token.ts";
-import { type AccessToken, Side } from "./eightsleep_api/model/index.ts";
+import { withAccessToken } from "./eightsleep_api/access_token.ts";
+import { Side } from "./eightsleep_api/model/index.ts";
 import { activeHeatingState } from "./schedule.ts";
-import { SessionId } from "./session.ts";
+import { SessionId, sessionFingerprint } from "./session.ts";
 import {
 	type CurrentStateSide,
 	getCurrentState,
@@ -24,16 +24,17 @@ export const controlLoop = async () => {
 		for await (const { key } of await allCredentials()) {
 			const sessionId = SessionId.safeParse(key[1]);
 			if (!sessionId.success) {
-				console.warn(
-					`Skipping credentials with an invalid key: ${String(key)}`,
-				);
+				console.warn("Skipping credentials with an invalid session key");
 				continue;
 			}
 			sessions++;
 			try {
 				await reconcileSession(sessionId.data, now);
 			} catch (error) {
-				console.error(`Failed to reconcile session ${sessionId.data}:`, error);
+				console.error(
+					`Failed to reconcile session ${await sessionFingerprint(sessionId.data)}:`,
+					error,
+				);
 			}
 		}
 	} catch (error) {
@@ -48,10 +49,12 @@ const reconcileSession = async (sessionId: SessionId, now: Date) => {
 		!expectedState ||
 		Side.options.every((side) => !expectedState[side].levels.length)
 	) {
+		console.log(
+			`No schedule set for session ${await sessionFingerprint(sessionId)}`,
+		);
 		return;
 	}
-	const accessToken = await resolveAccessToken(sessionId);
-	const currentState = await getCurrentState(accessToken);
+	const currentState = await withAccessToken(sessionId, getCurrentState);
 	const sides = currentState.soloSide ? [currentState.soloSide] : Side.options;
 	for (const side of sides) {
 		try {
@@ -62,11 +65,11 @@ const reconcileSession = async (sessionId: SessionId, now: Date) => {
 				currentState.timeZone,
 			);
 			if (current && expected) {
-				await reconcileSide(accessToken, side, current, expected);
+				await reconcileSide(sessionId, side, current, expected);
 			}
 		} catch (error) {
 			console.error(
-				`Failed to reconcile ${side} side for ${sessionId}:`,
+				`Failed to reconcile ${side} side for session ${await sessionFingerprint(sessionId)}:`,
 				error,
 			);
 		}
@@ -74,7 +77,7 @@ const reconcileSession = async (sessionId: SessionId, now: Date) => {
 };
 
 const reconcileSide = async (
-	accessToken: AccessToken,
+	sessionId: SessionId,
 	side: Side,
 	current: CurrentStateSide,
 	expected: HeatingState,
@@ -90,5 +93,7 @@ const reconcileSide = async (
 		return;
 	}
 	console.log(`Setting ${label} from level ${target} to ${expected.level}`);
-	await setCurrentHeatingLevel(accessToken, current.userId, expected.level);
+	await withAccessToken(sessionId, (token) =>
+		setCurrentHeatingLevel(token, current.userId, expected.level),
+	);
 };

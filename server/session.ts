@@ -1,5 +1,10 @@
 import * as z from "zod/v4";
-import { type Credentials, credentialsKey } from "./credentials.ts";
+import {
+	type Credentials,
+	credentialsKey,
+	decodeCredentials,
+	encodeCredentials,
+} from "./credentials.ts";
 import { accessTokenKey } from "./eightsleep_api/access_token.ts";
 import type { AccessToken } from "./eightsleep_api/model/index.ts";
 import { openKv } from "./kv.ts";
@@ -11,6 +16,16 @@ export type SessionId = z.infer<typeof SessionId>;
 
 const normalizeUsername = (username: string): string =>
 	username.trim().toLowerCase();
+
+export const sessionFingerprint = async (id: SessionId): Promise<string> => {
+	const digest = await crypto.subtle.digest(
+		"SHA-256",
+		new TextEncoder().encode(id),
+	);
+	return Array.from(new Uint8Array(digest, 0, 6), (byte) =>
+		byte.toString(16).padStart(2, "0"),
+	).join("");
+};
 
 const sessionKey = (username: string): Deno.KvKey => ["sessions", username];
 
@@ -32,6 +47,7 @@ export const createSession = async (
 	const db = await openKv();
 	const username = normalizeUsername(credentials.username);
 	const key = sessionKey(username);
+	const storedCredentials = await encodeCredentials(credentials);
 	for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
 		const id = SessionId.parse(crypto.randomUUID());
 		const existing = await db.get<SessionId>(key);
@@ -39,7 +55,7 @@ export const createSession = async (
 			.atomic()
 			.check(existing)
 			.set(key, id)
-			.set(credentialsKey(id), credentials)
+			.set(credentialsKey(id), storedCredentials)
 			.set(accessTokenKey(id), accessToken);
 		const previousIds = new Set<SessionId>();
 		if (existing.value !== null) previousIds.add(existing.value);
@@ -92,7 +108,7 @@ export const createSession = async (
 export const removeSession = async (id: SessionId): Promise<void> => {
 	const db = await openKv();
 	for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-		const credentials = await db.get<Credentials>(credentialsKey(id));
+		const credentials = await db.get(credentialsKey(id));
 		const tx = db
 			.atomic()
 			.check(credentials)
@@ -100,7 +116,7 @@ export const removeSession = async (id: SessionId): Promise<void> => {
 			.delete(accessTokenKey(id))
 			.delete(expectedStateKey(id));
 		if (credentials.value !== null) {
-			const username = credentials.value.username;
+			const { username } = await decodeCredentials(credentials.value);
 			for (const candidate of new Set([
 				normalizeUsername(username),
 				username,
@@ -116,6 +132,6 @@ export const removeSession = async (id: SessionId): Promise<void> => {
 		}
 	}
 	throw new Error(
-		`Could not remove session ${id}: too many concurrent updates`,
+		`Could not remove session ${await sessionFingerprint(id)}: too many concurrent updates`,
 	);
 };

@@ -151,6 +151,20 @@ docker run -d \
 - The **`/data` volume** holds the Deno KV SQLite database — `DENO_KV_PATH` is
   preset to `/data/kv.sqlite3`, so your sessions and schedule survive restarts.
 
+The container runs as the `deno` user (UID and GID 1993). When upgrading an
+existing volume or bind mount, make its contents and directory writable by that
+user. The container health check calls `GET /api/health`.
+
+Set `FREESLEEP_ENCRYPTION_KEY` to a base64-encoded random 32-byte key (generate
+one with `openssl rand -base64 32`) to encrypt newly saved Eight Sleep credentials.
+Keep the same key across restarts. Existing plaintext credentials remain readable
+and are encrypted on the next sign-in. Set `EIGHTSLEEP_CLIENT_ID` and
+`EIGHTSLEEP_CLIENT_SECRET` to override the built-in Eight Sleep OAuth client.
+
+When terminating HTTPS at a reverse proxy, configure it to overwrite
+`X-Forwarded-Proto` with `https` for HTTPS requests so FreeSleep marks the session
+cookie `Secure`.
+
 On **Unraid**, add a container with repository `ghcr.io/v3rm0n/freesleep:latest`,
 map a host port to container `8000`, and map a share to `/data`. (GHCR packages
 are private by default — either make the package public, or add a registry login
@@ -158,6 +172,12 @@ with a token that has `read:packages`.)
 
 Then open the web UI, sign in with your Eight Sleep account, and draw your
 schedule — the control loop keeps running inside the container.
+
+### API sessions
+
+`POST /api/login` returns the 30-day `HttpOnly` `SESSION` cookie in
+`Set-Cookie`. API clients can keep it in a cookie jar or send its value in
+`Authorization: Bearer <session>` on subsequent requests.
 
 ### Container icon
 
