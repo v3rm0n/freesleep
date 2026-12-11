@@ -26,9 +26,9 @@ export const SleepTracking = z.object({
 
 export const CurrentDevice = z.object({
 	id: z.string(),
-	side: Side,
-	timeZone: z.string(),
-	specialization: z.string(),
+	side: Side.or(z.literal("solo")).nullish(),
+	timeZone: z.string().nullish(),
+	specialization: z.string().nullish(),
 });
 
 export type CurrentDevice = z.infer<typeof CurrentDevice>;

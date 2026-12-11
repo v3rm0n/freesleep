@@ -2,6 +2,16 @@ import { getCookies } from "@std/http/cookie";
 import { hasCredentials } from "./credentials.ts";
 import { SessionId } from "./session.ts";
 
+export const sessionCookie = (url: URL, headers: Headers) => ({
+	name: "SESSION",
+	httpOnly: true,
+	secure:
+		url.protocol === "https:" ||
+		headers.get("X-Forwarded-Proto")?.toLowerCase() === "https",
+	sameSite: "Strict" as const,
+	path: "/",
+});
+
 /**
  * Resolves the authenticated session for a request. Accepts either a `SESSION`
  * cookie or an `Authorization: Bearer <token>` header. Returns the validated

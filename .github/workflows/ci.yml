@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.4.3
+
+      - name: Install dependencies
+        run: deno install --frozen
+
+      - name: Run tests
+        run: >-
+          deno test --frozen --unstable-kv --allow-read=fixtures
+          --allow-env=DENO_DEPLOYMENT_ID,GITHUB_SHA,CI_COMMIT_SHA,DENO_KV_PATH,FREESLEEP_ENCRYPTION_KEY,EIGHTSLEEP_CLIENT_ID,EIGHTSLEEP_CLIENT_SECRET
+
+      - name: Type-check
+        run: deno check --frozen .
+
+      - name: Check formatting and lint
+        run: deno run --frozen -A @biomejs/biome ci

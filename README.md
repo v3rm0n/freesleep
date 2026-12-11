@@ -36,9 +36,10 @@ night; the fill is tinted warm where the curve is high and cool where it dips.
 
 | Action | Gesture |
 | --- | --- |
-| Change a temperature | Drag a handle up or down (snaps to 0.5 °C) |
-| Add a schedule point | Double-click an empty gap on the curve |
-| Remove a point | Double-click its handle |
+| Change a temperature | Drag a handle or choose a temperature in **Edit points** (0.5 °C steps) |
+| Change a point time or extend the night | Open **Edit points**, choose a point (including **Start** or **End**), and select a time (15-minute steps) |
+| Add a schedule point | Double-click a gap or choose **Add point** in **Edit points** |
+| Remove a point | Double-click its handle or select it in **Edit points** and choose **Remove point** |
 | Load a preset | Click **Cold**, **Cool** or **Neutral** under the graph |
 | Switch side | **Left / Right** toggle above the graph |
 | Switch theme | Sun / moon button (top right) |
@@ -59,8 +60,8 @@ The same component, in light mode:
      (`server/schedule.ts`) — the curve repeats every night, and outside the
      window between its first and last point the pod is left alone,
    - reads the pod's current target heating level from the Eight Sleep API, and
-   - writes the new heating level back to the pod if they differ. A pod that is
-     switched off is not turned on.
+   - writes the new heating level when the pod is online and the target heating
+     level differs. The control loop leaves a switched-off pod off.
 
 Temperatures (13–30 °C in the UI) are mapped to Eight Sleep's internal heating
 levels (−100…100) via the table in `server/constants.ts`.
@@ -103,6 +104,9 @@ Other tasks:
 | `deno task build` | Production build into `_fresh/` |
 | `deno task start` | Serve the build with `--unstable-kv --unstable-cron` |
 | `deno task check` | Biome lint + format (writes fixes) |
+| `deno task test` | Run unit tests |
+| `deno task typecheck` | Check TypeScript types |
+| `deno task ci` | Run Biome, type checking and tests without writing fixes |
 
 ## Project structure
 
@@ -151,6 +155,20 @@ docker run -d \
 - The **`/data` volume** holds the Deno KV SQLite database — `DENO_KV_PATH` is
   preset to `/data/kv.sqlite3`, so your sessions and schedule survive restarts.
 
+The container runs as the `deno` user (UID and GID 1993). When upgrading an
+existing volume or bind mount, make its contents and directory writable by that
+user. The container health check calls `GET /api/health`.
+
+Set `FREESLEEP_ENCRYPTION_KEY` to a base64-encoded random 32-byte key (generate
+one with `openssl rand -base64 32`) to encrypt newly saved Eight Sleep credentials.
+Keep the same key across restarts. Existing plaintext credentials remain readable
+and are encrypted on the next sign-in. Set `EIGHTSLEEP_CLIENT_ID` and
+`EIGHTSLEEP_CLIENT_SECRET` to override the built-in Eight Sleep OAuth client.
+
+When terminating HTTPS at a reverse proxy, configure it to overwrite
+`X-Forwarded-Proto` with `https` for HTTPS requests so FreeSleep marks the session
+cookie `Secure`.
+
 On **Unraid**, add a container with repository `ghcr.io/v3rm0n/freesleep:latest`,
 map a host port to container `8000`, and map a share to `/data`. (GHCR packages
 are private by default — either make the package public, or add a registry login
@@ -158,6 +176,12 @@ with a token that has `read:packages`.)
 
 Then open the web UI, sign in with your Eight Sleep account, and draw your
 schedule — the control loop keeps running inside the container.
+
+### API sessions
+
+`POST /api/login` returns the 30-day `HttpOnly` `SESSION` cookie in
+`Set-Cookie`. API clients can keep it in a cookie jar or send its value in
+`Authorization: Bearer <session>` on subsequent requests.
 
 ### Container icon
 

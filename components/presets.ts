@@ -1,5 +1,5 @@
 import { temperatureToHeatingLevel } from "../server/temperature.ts";
-import type { Schedule, Temperature } from "./Graph.tsx";
+import type { Schedule, Temperature } from "./schedule_points.ts";
 
 /** A built-in night curve that can be loaded into a side with one click. */
 export interface Preset {
@@ -55,14 +55,12 @@ export const PRESETS: readonly Preset[] = [
 		id: "neutral",
 		name: "Neutral",
 		description: "Eight Sleep's suggested starting point.",
-		// Bedtime is 27.5 rather than 27: exactly 27 °C is heating level 0, which
-		// the control loop reads as a switched-off pod (see server/control_loop.ts).
 		schedule: [
-			["22:00", 27.5],
+			["22:00", 27],
 			["00:00", 26.5],
 			["02:00", 26],
 			["04:00", 26],
-			["06:00", 27.5],
+			["06:00", 27],
 			["08:00", 29],
 		],
 	},

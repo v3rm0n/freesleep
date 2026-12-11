@@ -34,8 +34,8 @@
 	--radius-s: 8px;
 	--radius-m: 12px;
 	--radius-l: 20px;
-	/* Vertical space around the graph (top bar, toolbar, hint, paddings). */
-	--chrome: 210px;
+	/* Vertical space around the graph (top bar, toolbar, editor, hint, paddings). */
+	--chrome: 250px;
 
 	color-scheme: dark;
 }
@@ -436,6 +436,51 @@ button {
 .preset[aria-pressed="true"] .preset-range {
 	color: inherit;
 	opacity: 0.8;
+}
+
+.point-editor {
+	border-top: 1px solid var(--border);
+	padding: 4px 0;
+	font-size: 13px;
+}
+
+.point-editor summary {
+	width: fit-content;
+	padding: 6px 4px;
+	color: var(--fg);
+	cursor: pointer;
+}
+
+.point-fields,
+.point-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 4px 0;
+}
+
+.point-fields label {
+	display: grid;
+	flex: 1 1 84px;
+	gap: 4px;
+	color: var(--muted);
+}
+
+.point-fields select {
+	width: 100%;
+	min-height: 36px;
+	padding: 4px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-s);
+	background: var(--surface);
+	color: var(--fg);
+	font: inherit;
+	font-variant-numeric: tabular-nums;
+}
+
+.point-actions .button[aria-disabled="true"] {
+	opacity: 0.45;
+	cursor: default;
 }
 
 .hint {

@@ -1,4 +1,5 @@
 import { setCookie } from "@std/http/cookie";
+import { sessionCookie } from "../../server/auth.ts";
 import { Credentials } from "../../server/credentials.ts";
 import { requestAccessToken } from "../../server/eightsleep_api/access_token.ts";
 import { EightSleepApiError } from "../../server/eightsleep_api/http.ts";
@@ -6,9 +7,7 @@ import type { AccessToken } from "../../server/eightsleep_api/model/index.ts";
 import { createSession } from "../../server/session.ts";
 import { define } from "../../utils.ts";
 
-// Eight Sleep statuses that mean the credentials themselves were rejected.
-const REJECTED_STATUSES = new Set([400, 401, 403]);
-
+const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 export const handler = define.handlers({
 	async POST(ctx) {
 		const parsed = Credentials.safeParse(
@@ -26,10 +25,7 @@ export const handler = define.handlers({
 			accessToken = await requestAccessToken(credentials);
 		} catch (error) {
 			console.error(`Login failed for ${credentials.username}:`, error);
-			if (
-				error instanceof EightSleepApiError &&
-				REJECTED_STATUSES.has(error.status)
-			) {
+			if (error instanceof EightSleepApiError && error.isAuthRejection) {
 				return Response.json(
 					{ message: "Eight Sleep rejected these credentials" },
 					{ status: 401 },
@@ -42,14 +38,11 @@ export const handler = define.handlers({
 		}
 
 		const token = await createSession(credentials, accessToken);
-		const res = Response.json({ success: true, token });
+		const res = Response.json({ success: true });
 		setCookie(res.headers, {
-			name: "SESSION",
+			...sessionCookie(ctx.url, ctx.req.headers),
 			value: token,
-			httpOnly: true,
-			secure: ctx.url.protocol === "https:",
-			sameSite: "Strict",
-			path: "/",
+			maxAge: SESSION_MAX_AGE_SECONDS,
 		});
 		return res;
 	},

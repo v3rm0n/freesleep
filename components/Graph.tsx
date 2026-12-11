@@ -1,14 +1,22 @@
 import type * as paper from "paper";
 import { useEffect, useRef } from "preact/hooks";
-import { minimumTemperature } from "../server/constants.ts";
 import { usePaper } from "./Paper.tsx";
+import {
+	clampTemperature,
+	formatTemperature,
+	GRAPH_MAX_TEMPERATURE,
+	GRAPH_MIN_TEMPERATURE,
+	gradientColdFraction,
+	MAX_POINTS,
+	MIN_POINTS,
+	nightMinutes,
+	pointBetween,
+	type Schedule,
+	snapTemperature,
+	type Temperature,
+	type Time,
+} from "./schedule_points.ts";
 import type { Theme } from "./theme.ts";
-
-export type Time = string;
-export type Temperature = number;
-
-/** A side's schedule: a wall-clock time and a temperature per point. */
-export type Schedule = [Time, Temperature][];
 
 export interface NowMarker {
 	time: Time;
@@ -25,34 +33,6 @@ interface GraphProps {
 	label?: string;
 }
 
-// Sleep schedules run from the evening across midnight into the morning. Times
-// before this hour belong to the morning of the following day.
-export const NIGHT_CROSSOVER_HOUR = 12;
-
-const MINUTES_PER_DAY = 24 * 60;
-
-const pad2 = (n: number) => n.toString().padStart(2, "0");
-
-/** Formats a wall-clock time as "HH:MM". */
-export const formatTime = (date: Date): Time =>
-	`${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-
-// Map a "HH:MM" to minutes on the continuous night axis so before-noon times
-// sort after late-evening ones.
-export const nightMinutes = (time: Time): number => {
-	const [h, m] = time.split(":").map(Number);
-	const mins = h * 60 + m;
-	return h < NIGHT_CROSSOVER_HOUR ? mins + MINUTES_PER_DAY : mins;
-};
-const minutesToTime = (mins: number): Time => {
-	const wrapped =
-		((Math.round(mins) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
-	return `${pad2(Math.floor(wrapped / 60))}:${pad2(wrapped % 60)}`;
-};
-
-export const MIN_POINTS = 2;
-export const MAX_POINTS = 12;
-
 // The scene is authored in a fixed 400×300 space and scaled to the canvas.
 const SCENE_WIDTH = 400;
 const SCENE_HEIGHT = 300;
@@ -61,24 +41,13 @@ const AXIS_RIGHT_X = 375;
 const AXIS_TOP_Y = 30;
 const AXIS_BOTTOM_Y = 275;
 
-// Temperature range the graph can display. Eight Sleep levels reach 44 °C, but
-// the UI deliberately offers the sleeping range only.
-export const GRAPH_MIN_TEMPERATURE = minimumTemperature;
-export const GRAPH_MAX_TEMPERATURE = 30;
 const GRAPH_TEMPERATURE_SPAN = GRAPH_MAX_TEMPERATURE - GRAPH_MIN_TEMPERATURE;
 const AXIS_HEIGHT = AXIS_BOTTOM_Y - AXIS_TOP_Y;
 
-const clampTemperature = (t: number) =>
-	Math.max(GRAPH_MIN_TEMPERATURE, Math.min(GRAPH_MAX_TEMPERATURE, t));
-const snapTemperature = (t: number) => Math.round(t * 2) / 2; // 0.5°C steps
-const roundTemperature = (t: number) => Math.round(t * 10) / 10;
-
-/** Formats a temperature for display, e.g. "16.5°". */
-export const formatTemperature = (t: Temperature): string =>
-	`${roundTemperature(t)}°`;
 const temperatureToY = (temp: number): number =>
 	AXIS_BOTTOM_Y -
-	((temp - GRAPH_MIN_TEMPERATURE) / GRAPH_TEMPERATURE_SPAN) * AXIS_HEIGHT;
+	((clampTemperature(temp) - GRAPH_MIN_TEMPERATURE) / GRAPH_TEMPERATURE_SPAN) *
+		AXIS_HEIGHT;
 const yToTemperature = (y: number): number =>
 	GRAPH_MIN_TEMPERATURE +
 	((AXIS_BOTTOM_Y - y) / AXIS_HEIGHT) * GRAPH_TEMPERATURE_SPAN;
@@ -86,10 +55,28 @@ const yToTemperature = (y: number): number =>
 // Horizontal gridlines (and their labels) within the displayed range.
 const GRID_TEMPERATURES = [15, 20, 25, 30];
 
-// Below this (unscaled) y the fill/line gradient is fully "cold".
-const GRADIENT_COLD_Y = 170;
 // Double-clicking within this (unscaled) distance of a handle removes it.
 const REMOVE_HIT_DISTANCE = 16;
+const TAP_DISTANCE = 8;
+const DOUBLE_TAP_DISTANCE = 24;
+const DOUBLE_TAP_MS = 350;
+
+interface TouchPoint {
+	id: number;
+	x: number;
+	y: number;
+	time: number;
+}
+
+const touchDistance = (a: TouchPoint, b: TouchPoint): number =>
+	Math.hypot(a.x - b.x, a.y - b.y);
+
+const touchPoint = (event: PointerEvent): TouchPoint => ({
+	id: event.pointerId,
+	x: event.clientX,
+	y: event.clientY,
+	time: event.timeStamp,
+});
 
 /** Evenly spaced x positions for `count` schedule points. */
 const getXPositions = (count: number): number[] => {
@@ -155,10 +142,25 @@ export const Graph = ({
 	const paletteRef = useRef<Palette | null>(null);
 	const curveSegmentsRef = useRef<paper.Segment[]>([]);
 	const scaleRef = useRef<{ x: number; y: number }>({ x: 1, y: 1 });
-	// Set when a structural/drag change drives an onChange so the controlled
-	// re-render doesn't replay the load tween.
+	// A completed drag is applied immediately on the controlled re-render.
 	const skipTweenRef = useRef(false);
-	const dragStateRef = useRef({ isDragging: false, moved: false });
+	const dragRef = useRef<{
+		index: number;
+		start: paper.Point;
+		moved: boolean;
+		temperature?: number;
+	} | null>(null);
+	const tweenRef = useRef<paper.Tween | null>(null);
+	const sceneDataRef = useRef(data);
+
+	const stopTween = () => {
+		const tween = tweenRef.current;
+		if (tween) {
+			tween.stop();
+			tween.onUpdate = null;
+			tweenRef.current = null;
+		}
+	};
 
 	const buildPalette = (): Palette =>
 		theme === "light"
@@ -193,7 +195,7 @@ export const Graph = ({
 
 	// Scale the whole scene from the authored 400×300 space to the canvas size.
 	const rescale = (size: paper.Size) => {
-		if (!allElementsRef.current) return;
+		if (!allElementsRef.current || size.width <= 0 || size.height <= 0) return;
 		const newXScale = size.width / SCENE_WIDTH;
 		const newYScale = size.height / SCENE_HEIGHT;
 		allElementsRef.current.scale(
@@ -204,18 +206,16 @@ export const Graph = ({
 		scaleRef.current = { x: newXScale, y: newYScale };
 	};
 
-	// Unscaled x of a schedule point, by its position in the current data.
-	const timeToX = (time: Time): number => {
-		const times = dataRef.current.map(([t]) => t);
-		const index = times.indexOf(time);
-		return getXPositions(times.length)[index === -1 ? 0 : index] ?? AXIS_LEFT_X;
-	};
-
-	// Time of the schedule point nearest to an unscaled x.
-	const xToTime = (x: number): Time => {
-		const current = dataRef.current;
-		if (current.length === 0) return "00:00";
-		return current[nearestIndex(getXPositions(current.length), x)][0];
+	const placeCurve = (schedule: Schedule) => {
+		const positions = getXPositions(schedule.length);
+		const { x, y } = scaleRef.current;
+		schedule.forEach(([, temperature], i) => {
+			curveSegmentsRef.current[i].point.set(
+				positions[i] * x,
+				temperatureToY(temperature) * y,
+			);
+		});
+		refreshGraph();
 	};
 
 	// Position of a wall-clock time on the (unscaled) x-axis, interpolated within
@@ -242,6 +242,7 @@ export const Graph = ({
 	// Re-derive everything that follows the curve: smoothing, gradients, the top
 	// line, the handles and the per-point labels.
 	const refreshGraph = () => {
+		paper.activate();
 		const graph = graphRef.current;
 		const xAxis = xAxisRef.current;
 		const referenceLines = referenceLinesRef.current;
@@ -256,9 +257,7 @@ export const Graph = ({
 			if (i > 0 && i < curveSegments.length - 1) {
 				graph.segments[i].smooth({ type: "catmull-rom" });
 			} else {
-				// paper.js types only expose `smooth` as a method; the original
-				// clears smoothing on endpoints by overwriting it. Preserve that.
-				(graph.segments[i] as unknown as { smooth: boolean }).smooth = false;
+				graph.segments[i].clearHandles();
 			}
 		}
 
@@ -281,7 +280,7 @@ export const Graph = ({
 
 		for (const segment of curveSegments) {
 			const point = segment.point;
-			const t = Math.max(0, Math.min(1, point.y / (GRADIENT_COLD_Y * scaleY)));
+			const t = gradientColdFraction(yToTemperature(point.y / scaleY));
 
 			let r: number, g: number, b: number, f: number;
 
@@ -351,6 +350,17 @@ export const Graph = ({
 		});
 	};
 
+	// Visually emphasise whichever handle is being dragged.
+	const setActiveNode = (activeIndex: number) => {
+		nodeItemsRef.current.forEach((node, i) => {
+			const active = i === activeIndex;
+			node.shadowBlur = active ? 16 : 6;
+			const palette = paletteRef.current;
+			if (palette)
+				node.shadowColor = active ? palette.nodeGlowActive : palette.nodeGlow;
+		});
+	};
+
 	// Build (or rebuild) the whole scene. Re-runs on theme change; the handlers
 	// read the latest `data`/`onChange` through refs, so they never go stale.
 	useEffect(() => {
@@ -364,7 +374,9 @@ export const Graph = ({
 		paletteRef.current = palette;
 		scaleRef.current = { x: 1, y: 1 };
 
+		paper.activate();
 		const initial = dataRef.current;
+		sceneDataRef.current = initial;
 		const xPositions = getXPositions(initial.length);
 
 		// The filled area: the curve plus a baseline back along the axis.
@@ -495,191 +507,239 @@ export const Graph = ({
 		]);
 		allElementsRef.current = allElements;
 
-		// Visually emphasise whichever handle is being dragged.
-		const setActiveNode = (activeIndex: number) => {
-			nodeItemsRef.current.forEach((node, i) => {
-				const active = i === activeIndex;
-				node.shadowBlur = active ? 16 : 6;
-				node.shadowColor = active ? palette.nodeGlowActive : palette.nodeGlow;
-			});
+		const onMouseDown = (event: paper.MouseEvent) => {
+			if (!onChangeRef.current || curveSegmentsRef.current.length === 0) return;
+			if (tweenRef.current) {
+				stopTween();
+				placeCurve(dataRef.current);
+			}
+			dragRef.current = {
+				index: nearestIndex(
+					curveSegmentsRef.current.map((segment) => segment.point.x),
+					event.point.x,
+				),
+				start: event.point.clone(),
+				moved: false,
+			};
 		};
 
-		const onMouseDown = () => {
-			dragStateRef.current = { isDragging: true, moved: false };
-		};
-
-		// Drag anywhere: the handle nearest to the cursor's x follows its y.
+		// Drag vertically from the handle nearest to where the drag began.
 		const onMouseDrag = (event: paper.MouseEvent) => {
-			const curveSegments = curveSegmentsRef.current;
-			if (curveSegments.length === 0) return;
+			const drag = dragRef.current;
+			if (!drag || curveSegmentsRef.current.length === 0) return;
+			if (!drag.moved && event.point.getDistance(drag.start) <= TAP_DISTANCE)
+				return;
+			stopTween();
 			const scaleY = scaleRef.current.y;
-
-			const index = nearestIndex(
-				curveSegments.map((segment) => segment.point.x),
-				event.point.x,
-			);
-			dragStateRef.current.moved = true;
-			setActiveNode(index);
-
-			// Clamp to the displayed range and snap to 0.5°C steps.
 			const temperature = snapTemperature(
-				clampTemperature(yToTemperature(event.point.y / scaleY)),
+				yToTemperature(event.point.y / scaleY),
 			);
-			curveSegments[index].point.y = temperatureToY(temperature) * scaleY;
+			drag.moved = true;
+			drag.temperature = temperature;
+			setActiveNode(drag.index);
+			curveSegmentsRef.current[drag.index].point.y =
+				temperatureToY(temperature) * scaleY;
 			refreshGraph();
 		};
 
 		const onMouseUp = () => {
-			const { isDragging, moved } = dragStateRef.current;
-			const onChange = onChangeRef.current;
-
-			// Only persist when a handle actually moved (ignore plain clicks).
-			if (isDragging && moved && onChange) {
-				const { x: scaleX, y: scaleY } = scaleRef.current;
-				const updatedData: [Time, Temperature][] = curveSegmentsRef.current.map(
-					(segment) => [
-						xToTime(segment.point.x / scaleX),
-						roundTemperature(yToTemperature(segment.point.y / scaleY)),
-					],
-				);
-				skipTweenRef.current = true;
-				onChange(updatedData);
-			}
-
-			dragStateRef.current = { isDragging: false, moved: false };
+			const drag = dragRef.current;
+			dragRef.current = null;
 			setActiveNode(-1);
+			if (drag?.temperature === undefined) return;
+
+			const temperature = drag.temperature;
+			skipTweenRef.current = true;
+			onChangeRef.current?.(
+				dataRef.current.map(([time, previous], index) => [
+					time,
+					index === drag.index ? temperature : previous,
+				]),
+			);
 		};
 
-		// Double-click a handle to remove it, or an empty gap to add a point.
-		const onDoubleClick = (event: paper.MouseEvent) => {
+		const editPoint = (point: paper.Point) => {
 			const onChange = onChangeRef.current;
 			const current = dataRef.current;
 			if (!onChange || current.length === 0) return;
-			const ux = event.point.x / scaleRef.current.x;
-			const uy = event.point.y / scaleRef.current.y;
-			const positions = getXPositions(current.length);
-			const nearest = nearestIndex(positions, ux);
+			const { x: scaleX, y: scaleY } = scaleRef.current;
+			const ux = point.x / scaleX;
+			const uy = point.y / scaleY;
+			const segments = curveSegmentsRef.current;
+			const hit = segments.findIndex(
+				({ point: handle }) =>
+					Math.hypot(handle.x / scaleX - ux, handle.y / scaleY - uy) <=
+					REMOVE_HIT_DISTANCE,
+			);
 
 			// Remove the point under the cursor (keep at least MIN_POINTS).
-			if (
-				Math.abs(positions[nearest] - ux) < REMOVE_HIT_DISTANCE &&
-				current.length > MIN_POINTS
-			) {
-				skipTweenRef.current = true;
-				onChange(current.filter((_, i) => i !== nearest));
+			if (hit !== -1) {
+				if (current.length > MIN_POINTS) {
+					onChange(current.filter((_, i) => i !== hit));
+				}
 				return;
 			}
 
-			// Otherwise insert a point in the gap the cursor sits in.
 			if (current.length >= MAX_POINTS) return;
-			if (ux <= positions[0] || ux >= positions[positions.length - 1]) return;
-			let gap = 0;
-			for (let i = 0; i < positions.length - 1; i++) {
-				if (ux >= positions[i] && ux <= positions[i + 1]) {
-					gap = i;
-					break;
-				}
-			}
-			const time = minutesToTime(
-				(nightMinutes(current[gap][0]) + nightMinutes(current[gap + 1][0])) / 2,
+			const positions = getXPositions(current.length);
+			const next = positions.findIndex((x) => x > ux);
+			if (next <= 0 || ux <= positions[0]) return;
+			const inserted = pointBetween(current[next - 1], current[next]);
+			if (!inserted) return;
+			inserted[1] = snapTemperature(yToTemperature(uy));
+			onChange([...current.slice(0, next), inserted, ...current.slice(next)]);
+		};
+
+		const view = paper.view;
+		const canvas = view.element;
+		const editAtEvent = (event: MouseEvent) => {
+			const bounds = canvas.getBoundingClientRect();
+			editPoint(
+				view.viewToProject([
+					event.clientX - bounds.left,
+					event.clientY - bounds.top,
+				]),
 			);
-			const temperature = snapTemperature(clampTemperature(yToTemperature(uy)));
-			skipTweenRef.current = true;
-			onChange([
-				...current.slice(0, gap + 1),
-				[time, temperature],
-				...current.slice(gap + 1),
-			]);
+		};
+
+		let contact: TouchPoint | null = null;
+		let lastTap: TouchPoint | null = null;
+		let lastTouchEdit = -Infinity;
+		const onPointerDown = (event: PointerEvent) => {
+			if (event.pointerType !== "touch") return;
+			if (event.isPrimary) {
+				contact = touchPoint(event);
+			} else {
+				contact = lastTap = null;
+			}
+		};
+		const onPointerMove = (event: PointerEvent) => {
+			if (
+				contact?.id === event.pointerId &&
+				touchDistance(contact, touchPoint(event)) > TAP_DISTANCE
+			) {
+				contact = lastTap = null;
+			}
+		};
+		const onPointerCancel = () => {
+			contact = lastTap = null;
+			dragRef.current = null;
+			setActiveNode(-1);
+			placeCurve(dataRef.current);
+		};
+		const onPointerUp = (event: PointerEvent) => {
+			if (contact?.id !== event.pointerId) return;
+			const tap = touchPoint(event);
+			const isTap =
+				tap.time - contact.time <= DOUBLE_TAP_MS &&
+				touchDistance(contact, tap) <= TAP_DISTANCE;
+			contact = null;
+			if (!isTap) {
+				lastTap = null;
+			} else if (
+				lastTap &&
+				tap.time - lastTap.time <= DOUBLE_TAP_MS &&
+				touchDistance(lastTap, tap) <= DOUBLE_TAP_DISTANCE
+			) {
+				lastTap = null;
+				lastTouchEdit = tap.time;
+				editAtEvent(event);
+			} else {
+				lastTap = tap;
+			}
+		};
+		const onMouseDoubleClick = (event: MouseEvent) => {
+			if (event.timeStamp - lastTouchEdit > DOUBLE_TAP_MS) editAtEvent(event);
 		};
 
 		const onResize = (event: { size: paper.Size }) => {
+			if (tweenRef.current) {
+				stopTween();
+				placeCurve(dataRef.current);
+			}
 			rescale(event.size);
+			refreshGraph();
 		};
 
-		paper.view.onMouseDown = onMouseDown;
-		paper.view.onMouseDrag = onMouseDrag;
-		paper.view.onMouseUp = onMouseUp;
-		paper.view.onDoubleClick = onDoubleClick;
-		paper.view.onResize = onResize;
+		view.onMouseDown = onMouseDown;
+		view.onMouseDrag = onMouseDrag;
+		view.onMouseUp = onMouseUp;
+		view.onResize = onResize;
+		canvas.addEventListener("dblclick", onMouseDoubleClick);
+		canvas.addEventListener("pointerdown", onPointerDown);
+		canvas.addEventListener("pointermove", onPointerMove);
+		canvas.addEventListener("pointerup", onPointerUp);
+		canvas.addEventListener("pointercancel", onPointerCancel);
 
-		// Initial setup
-		rescale(paper.view.size);
+		rescale(view.size);
 		refreshGraph();
 
-		// Cleanup function
 		return () => {
-			paper.view.onMouseDown = null;
-			paper.view.onMouseDrag = null;
-			paper.view.onMouseUp = null;
-			paper.view.onDoubleClick = null;
-			paper.view.onResize = null;
-			if (allElementsRef.current) {
-				allElementsRef.current.remove();
-			}
+			stopTween();
+			dragRef.current = null;
+			view.onMouseDown = null;
+			view.onMouseDrag = null;
+			view.onMouseUp = null;
+			view.onResize = null;
+			canvas.removeEventListener("dblclick", onMouseDoubleClick);
+			canvas.removeEventListener("pointerdown", onPointerDown);
+			canvas.removeEventListener("pointermove", onPointerMove);
+			canvas.removeEventListener("pointerup", onPointerUp);
+			canvas.removeEventListener("pointercancel", onPointerCancel);
+			allElements.remove();
 		};
 	}, [paper, theme]);
 
-	// Update graph when data changes (controlled component → animate to new data).
+	// The initial curve is already drawn by the scene setup.
 	useEffect(() => {
-		if (data.length === 0) return;
 		const graph = graphRef.current;
-		if (!graph) return;
-
-		// Structural changes are handled by a remount (key includes length).
-		if (data.length !== curveSegmentsRef.current.length) return;
-
-		// A change we just produced (drag / add / remove) needs no animation.
-		if (skipTweenRef.current) {
-			skipTweenRef.current = false;
-			refreshGraph();
+		if (
+			!graph ||
+			data === sceneDataRef.current ||
+			data.length !== curveSegmentsRef.current.length
+		)
 			return;
-		}
+		sceneDataRef.current = data;
+		stopTween();
 
-		// Respect the motion preference: jump to the new curve instead of tweening.
-		if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-			data.forEach(([time, temperature], i) => {
-				graph.segments[i].point = new paper.Point(
-					timeToX(time) * scaleRef.current.x,
-					temperatureToY(temperature) * scaleRef.current.y,
-				);
-			});
-			refreshGraph();
+		const jump =
+			skipTweenRef.current ||
+			dragRef.current !== null ||
+			matchMedia("(prefers-reduced-motion: reduce)").matches;
+		skipTweenRef.current = false;
+		dragRef.current = null;
+		if (jump) {
+			setActiveNode(-1);
+			placeCurve(data);
 			return;
 		}
 
 		const tweenTo: Record<string, number> = {};
-		data.forEach(([time, temperature], i) => {
-			tweenTo[`segments[${i}].point.x`] = timeToX(time) * scaleRef.current.x;
+		const positions = getXPositions(data.length);
+		data.forEach(([, temperature], i) => {
+			tweenTo[`segments[${i}].point.x`] = positions[i] * scaleRef.current.x;
 			tweenTo[`segments[${i}].point.y`] =
 				temperatureToY(temperature) * scaleRef.current.y;
 		});
 
-		const elasticEaseOut = (t: number) => {
-			const c4 = (2 * Math.PI) / 3;
-			return t === 0
-				? 0
-				: t === 1
-					? 1
-					: 2 ** (-10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1;
-		};
-
 		const tween = graph.tween(tweenTo, {
 			duration: 1000,
-			easing: elasticEaseOut,
+			easing: "easeOutCubic",
 			start: false,
 		});
-
-		tween.onUpdate = () => {
-			refreshGraph();
-		};
-
+		tween.onUpdate = refreshGraph;
+		tween.then(() => {
+			if (tweenRef.current === tween) tweenRef.current = null;
+		});
+		tweenRef.current = tween;
 		tween.start();
+		return stopTween;
 	}, [data]);
 
 	// Describe the schedule for assistive technology; the canvas itself is
 	// opaque to screen readers.
 	useEffect(() => {
-		const element = paper.view.element;
+		const element = paper.view?.element;
 		if (!element) return;
 		const points = data
 			.map(([time, temperature]) => `${time} ${formatTemperature(temperature)}`)
@@ -707,7 +767,8 @@ export const Graph = ({
 
 		// The axis only spans the sleeping range: pin the marker to its edge but
 		// label the real reading.
-		const y = temperatureToY(clampTemperature(now.temperature));
+		paper.activate();
+		const y = temperatureToY(now.temperature);
 		const accent = palette.now;
 
 		const lineColor = accent.clone();

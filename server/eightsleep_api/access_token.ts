@@ -1,8 +1,12 @@
-import { type Credentials, getCredentials } from "../credentials.ts";
+import {
+	type Credentials,
+	credentialsKey,
+	decodeCredentials,
+} from "../credentials.ts";
 import { openKv } from "../kv.ts";
-import type { SessionId } from "../session.ts";
+import { type SessionId, sessionFingerprint } from "../session.ts";
 import * as http from "./http.ts";
-import type { AccessToken } from "./model/index.ts";
+import { AccessToken } from "./model/index.ts";
 
 const CLIENT_ID = "0894c7f33bb94800a03f1f4df13a4f38";
 const CLIENT_SECRET =
@@ -17,19 +21,12 @@ export const accessTokenKey = (id: SessionId): Deno.KvKey => [
 	id,
 ];
 
-const getAccessToken = async (id: SessionId): Promise<AccessToken | null> => {
-	const db = await openKv();
-	const { value } = await db.get<AccessToken>(accessTokenKey(id));
-	return value;
-};
+interface CachedToken {
+	token: AccessToken;
+	versionstamp: string;
+}
 
-const storeAccessToken = async (id: SessionId, accessToken: AccessToken) => {
-	const db = await openKv();
-	await db.set(accessTokenKey(id), accessToken);
-};
-
-const isExpired = (accessToken: AccessToken) =>
-	Date.now() + EXPIRY_MARGIN_MS >= accessToken.expires_at;
+const pendingTokens = new Map<SessionId, Promise<CachedToken>>();
 
 /**
  * Exchanges Eight Sleep credentials for an access token. Throws
@@ -39,29 +36,86 @@ export const requestAccessToken = (
 	credentials: Credentials,
 ): Promise<AccessToken> =>
 	http.login({
-		client_id: CLIENT_ID,
-		client_secret: CLIENT_SECRET,
+		client_id: Deno.env.get("EIGHTSLEEP_CLIENT_ID") ?? CLIENT_ID,
+		client_secret: Deno.env.get("EIGHTSLEEP_CLIENT_SECRET") ?? CLIENT_SECRET,
 		grant_type: "password",
 		username: credentials.username,
 		password: credentials.password,
 	});
 
-/**
- * Returns a valid access token for the session, logging in again with the
- * stored credentials when the cached token is missing or about to expire.
- */
-export const resolveAccessToken = async (
+const loadAccessToken = async (
 	id: SessionId,
-): Promise<AccessToken> => {
-	const cached = await getAccessToken(id);
-	if (cached && !isExpired(cached)) {
-		return cached;
+	rejected?: string,
+): Promise<CachedToken> => {
+	const db = await openKv();
+	const key = accessTokenKey(id);
+	const entry = await db.get(key);
+	const cached = AccessToken.safeParse(entry.value);
+	if (entry.versionstamp !== null && cached.success) {
+		if (entry.versionstamp === rejected) {
+			// A delayed 401 must never delete a token another request has refreshed.
+			await db.atomic().check(entry).delete(key).commit();
+		} else if (Date.now() + EXPIRY_MARGIN_MS < cached.data.expires_at) {
+			return { token: cached.data, versionstamp: entry.versionstamp };
+		}
 	}
-	const credentials = await getCredentials(id);
-	if (!credentials) {
-		throw new Error(`No credentials stored for session ${id}`);
+	const credentials = await db.get(credentialsKey(id));
+	if (credentials.value === null) {
+		throw new Error(
+			`No credentials stored for session ${await sessionFingerprint(id)}`,
+		);
 	}
-	const accessToken = await requestAccessToken(credentials);
-	await storeAccessToken(id, accessToken);
-	return accessToken;
+	const accessToken = await requestAccessToken(
+		await decodeCredentials(credentials.value),
+	);
+	// Logging out or replacing the session while login is in flight must not
+	// leave a token behind for the deleted session.
+	const stored = await db
+		.atomic()
+		.check(credentials)
+		.set(key, accessToken)
+		.commit();
+	if (!stored.ok) {
+		throw new Error(
+			`Credentials changed for session ${await sessionFingerprint(id)}`,
+		);
+	}
+	return { token: accessToken, versionstamp: stored.versionstamp };
+};
+
+const resolveAccessToken = async (
+	id: SessionId,
+	rejected?: string,
+): Promise<CachedToken> => {
+	const pending = pendingTokens.get(id);
+	if (pending) {
+		const token = await pending;
+		if (token.versionstamp !== rejected) {
+			return token;
+		}
+		// The pending lookup may have returned the same cached token we rejected.
+		return resolveAccessToken(id, rejected);
+	}
+	const lookup = loadAccessToken(id, rejected).finally(() =>
+		pendingTokens.delete(id),
+	);
+	pendingTokens.set(id, lookup);
+	return lookup;
+};
+
+/** Retries an authenticated Eight Sleep operation once after a 401. */
+export const withAccessToken = async <T>(
+	id: SessionId,
+	operation: (token: AccessToken) => Promise<T>,
+): Promise<T> => {
+	const cached = await resolveAccessToken(id);
+	try {
+		return await operation(cached.token);
+	} catch (error) {
+		if (!(error instanceof http.EightSleepApiError) || error.status !== 401) {
+			throw error;
+		}
+	}
+	const refreshed = await resolveAccessToken(id, cached.versionstamp);
+	return operation(refreshed.token);
 };

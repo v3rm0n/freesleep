@@ -1,8 +1,8 @@
 import { allCredentials } from "./credentials.ts";
-import { resolveAccessToken } from "./eightsleep_api/access_token.ts";
-import { type AccessToken, Side } from "./eightsleep_api/model/index.ts";
+import { withAccessToken } from "./eightsleep_api/access_token.ts";
+import { Side } from "./eightsleep_api/model/index.ts";
 import { activeHeatingState } from "./schedule.ts";
-import { SessionId } from "./session.ts";
+import { SessionId, sessionFingerprint } from "./session.ts";
 import {
 	type CurrentStateSide,
 	getCurrentState,
@@ -24,16 +24,17 @@ export const controlLoop = async () => {
 		for await (const { key } of await allCredentials()) {
 			const sessionId = SessionId.safeParse(key[1]);
 			if (!sessionId.success) {
-				console.warn(
-					`Skipping credentials with an invalid key: ${String(key)}`,
-				);
+				console.warn("Skipping credentials with an invalid session key");
 				continue;
 			}
 			sessions++;
 			try {
 				await reconcileSession(sessionId.data, now);
 			} catch (error) {
-				console.error(`Failed to reconcile session ${sessionId.data}:`, error);
+				console.error(
+					`Failed to reconcile session ${await sessionFingerprint(sessionId.data)}:`,
+					error,
+				);
 			}
 		}
 	} catch (error) {
@@ -43,37 +44,53 @@ export const controlLoop = async () => {
 };
 
 const reconcileSession = async (sessionId: SessionId, now: Date) => {
-	// Check the schedule before talking to Eight Sleep: most of the day there is
-	// nothing to do, and the API calls are the expensive part.
 	const expectedState = await getExpectedState(sessionId);
-	if (!expectedState) {
-		console.log(`No schedule set for ${sessionId}`);
+	if (
+		!expectedState ||
+		Side.options.every((side) => !expectedState[side].levels.length)
+	) {
+		console.log(
+			`No schedule set for session ${await sessionFingerprint(sessionId)}`,
+		);
 		return;
 	}
-	const expected = {
-		left: activeHeatingState(expectedState.left.levels, now),
-		right: activeHeatingState(expectedState.right.levels, now),
-	};
-	if (!expected.left && !expected.right) {
-		console.log(`Schedule not active right now for ${sessionId}`);
+	const currentState = await withAccessToken(sessionId, getCurrentState);
+	if (!currentState.online) {
+		console.log(
+			`Pod offline for session ${await sessionFingerprint(sessionId)}`,
+		);
 		return;
 	}
-	const accessToken = await resolveAccessToken(sessionId);
-	const currentState = await getCurrentState(accessToken);
-	for (const side of Side.options) {
-		await reconcileSide(accessToken, side, currentState[side], expected[side]);
+	const sides = currentState.soloSide ? [currentState.soloSide] : Side.options;
+	for (const side of sides) {
+		try {
+			const current = currentState[side];
+			const expected = activeHeatingState(
+				expectedState[side].levels,
+				now,
+				currentState.timeZone,
+			);
+			if (current && expected) {
+				await reconcileSide(sessionId, side, current, expected);
+			}
+		} catch (error) {
+			console.error(
+				`Failed to reconcile ${side} side for session ${await sessionFingerprint(sessionId)}:`,
+				error,
+			);
+		}
 	}
 };
 
 const reconcileSide = async (
-	accessToken: AccessToken,
+	sessionId: SessionId,
 	side: Side,
 	current: CurrentStateSide,
-	expected: HeatingState | null,
+	expected: HeatingState,
 ) => {
 	const label = `${side} side (${current.userId})`;
-	if (!expected) {
-		console.log(`Schedule not active for ${label}`);
+	if (!current.isHeating) {
+		console.log(`Heating is off for ${label}`);
 		return;
 	}
 	const target = current.targetLevel.level;
@@ -81,13 +98,8 @@ const reconcileSide = async (
 		console.log(`Already at level ${target} for ${label}`);
 		return;
 	}
-	// The API reports a pod that is switched off as target level 0 (see
-	// fixtures/device.json); leave it alone rather than switching it on. Level 0
-	// is also how 27 °C is encoded, so a pod parked at 27 °C is not moved either.
-	if (target === 0) {
-		console.log(`Heating is off for ${label}`);
-		return;
-	}
 	console.log(`Setting ${label} from level ${target} to ${expected.level}`);
-	await setCurrentHeatingLevel(accessToken, current.userId, expected.level);
+	await withAccessToken(sessionId, (token) =>
+		setCurrentHeatingLevel(token, current.userId, expected.level),
+	);
 };

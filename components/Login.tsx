@@ -123,6 +123,7 @@ interface LoginUnavailableProps {
 	theme: Theme;
 	onToggleTheme: () => void;
 	onRetry: () => void;
+	onSignOut: () => void;
 }
 
 /** Shown when the session could not be checked (e.g. Eight Sleep is down). */
@@ -130,10 +131,14 @@ export const Unavailable = ({
 	theme,
 	onToggleTheme,
 	onRetry,
+	onSignOut,
 }: LoginUnavailableProps) => (
 	<div class="app">
 		<TopBar>
 			<ThemeToggle theme={theme} onToggle={onToggleTheme} />
+			<button type="button" class="button" onClick={onSignOut}>
+				Sign out
+			</button>
 		</TopBar>
 		<Notice>
 			<p>Couldn't reach your pod right now.</p>
