@@ -4,7 +4,11 @@ import {
 	assertNotEquals,
 	assertRejects,
 } from "@std/assert";
-import { decodeCredentials, encodeCredentials } from "./credentials.ts";
+import {
+	Credentials,
+	decodeCredentials,
+	encodeCredentials,
+} from "./credentials.ts";
 
 Deno.test("Credentials support encrypted writes and legacy plaintext reads", async () => {
 	const envName = "FREESLEEP_ENCRYPTION_KEY";
@@ -42,4 +46,16 @@ Deno.test("Credentials support encrypted writes and legacy plaintext reads", asy
 			Deno.env.set(envName, original);
 		}
 	}
+});
+
+Deno.test("credentials require a non-empty password", () => {
+	const username = "sleeper@example.com";
+	assertEquals(
+		Credentials.safeParse({ username, password: "" }).success,
+		false,
+	);
+	assertEquals(
+		Credentials.safeParse({ username, password: "p" }).success,
+		true,
+	);
 });

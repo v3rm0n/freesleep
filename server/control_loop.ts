@@ -55,6 +55,12 @@ const reconcileSession = async (sessionId: SessionId, now: Date) => {
 		return;
 	}
 	const currentState = await withAccessToken(sessionId, getCurrentState);
+	if (!currentState.online) {
+		console.log(
+			`Pod offline for session ${await sessionFingerprint(sessionId)}`,
+		);
+		return;
+	}
 	const sides = currentState.soloSide ? [currentState.soloSide] : Side.options;
 	for (const side of sides) {
 		try {

@@ -4,7 +4,7 @@ import type { SessionId } from "./session.ts";
 
 export const Credentials = z.object({
 	username: z.string().trim().pipe(z.email()),
-	password: z.string(),
+	password: z.string().min(1),
 });
 
 export type Credentials = z.infer<typeof Credentials>;

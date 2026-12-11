@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../components/client.ts";
-import { clampTemperature, type Schedule } from "../components/Graph.tsx";
 import { Login, Unavailable } from "../components/Login.tsx";
 import { DEFAULT_SCHEDULE } from "../components/presets.ts";
 import { LiveReading, SchedulePanel } from "../components/SchedulePanel.tsx";
 import { Notice, ThemeToggle, TopBar } from "../components/Shell.tsx";
+import {
+	clampTemperature,
+	type Schedule,
+} from "../components/schedule_points.ts";
 import { useResolvedTheme } from "../components/theme.ts";
 import type { Side } from "../server/eightsleep_api/model/index.ts";
 import { wallClockSchedule, wallClockTime } from "../server/schedule.ts";
@@ -278,17 +281,21 @@ export default function App() {
 		);
 	}
 
-	const { timeZone, soloSide } = session.current;
+	const { online, timeZone, soloSide } = session.current;
 	const side = soloSide ?? currentSide;
 	const sideState = session.current[side];
-	const nowMarker = sideState
-		? {
-				time: wallClockTime(new Date(), timeZone),
-				temperature: heatingLevelToTemperature(sideState.currentLevel.level),
-			}
+	const currentTemperature = sideState
+		? heatingLevelToTemperature(sideState.currentLevel.level)
 		: undefined;
+	const nowMarker =
+		online && currentTemperature !== undefined
+			? {
+					time: wallClockTime(new Date(), timeZone),
+					temperature: currentTemperature,
+				}
+			: undefined;
 
-	const handleTemperatureChange = (data: Schedule) => {
+	const handleScheduleChange = (data: Schedule) => {
 		setScheduleLoad((previous) =>
 			previous.status === "loaded"
 				? {
@@ -314,18 +321,21 @@ export default function App() {
 						side={side}
 						onSideChange={soloSide ? undefined : setCurrentSide}
 						data={scheduleLoad.schedules[side]}
-						onChange={handleTemperatureChange}
+						onChange={handleScheduleChange}
 						now={nowMarker}
 						theme={theme}
 						status={
 							<>
-								{sideState && nowMarker && (
+								{(sideState || !online) && (
 									<LiveReading
-										active={sideState.isHeating}
-										current={nowMarker.temperature}
-										target={heatingLevelToTemperature(
-											sideState.targetLevel.level,
-										)}
+										active={sideState?.isHeating ?? false}
+										online={online}
+										current={currentTemperature ?? 0}
+										target={
+											sideState
+												? heatingLevelToTemperature(sideState.targetLevel.level)
+												: 0
+										}
 									/>
 								)}
 								<SaveIndicator

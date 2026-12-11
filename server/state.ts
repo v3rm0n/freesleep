@@ -3,6 +3,7 @@ import { credentialsKey } from "./credentials.ts";
 import * as http from "./eightsleep_api/http.ts";
 import {
 	type AccessToken,
+	type CurrentDevice,
 	type Device,
 	HeatingLevel,
 	Side,
@@ -35,6 +36,7 @@ const CurrentStateSide = z.object({
 export type CurrentStateSide = z.infer<typeof CurrentStateSide>;
 
 export const CurrentState = z.strictObject({
+	online: z.boolean(),
 	left: CurrentStateSide.nullable(),
 	right: CurrentStateSide.nullable(),
 	timeZone: z.string(),
@@ -86,15 +88,72 @@ const readSide = (
 	};
 };
 
+const DEVICE_CACHE_TTL_MS = 15 * 60_000;
+
+interface CachedDevice {
+	lookup: Promise<CurrentDevice>;
+	expiresAt: number;
+	sidesKey?: string;
+}
+
+// Keep the in-flight lookup too so concurrent ticks and UI requests share it.
+const currentDevices = new Map<UserId, CachedDevice>();
+
+const invalidateDeviceId = (
+	userId: UserId,
+	entry: CachedDevice | undefined,
+) => {
+	if (entry && currentDevices.get(userId) === entry) {
+		currentDevices.delete(userId);
+	}
+};
+
+const getDevice = async (
+	accessToken: AccessToken,
+): Promise<{ currentDevice: CurrentDevice; device: Device }> => {
+	const { userId } = accessToken;
+	const now = Date.now();
+	let entry = currentDevices.get(userId);
+	if (!entry || now >= entry.expiresAt) {
+		entry = {
+			lookup: http.currentDevice(userId, accessToken),
+			expiresAt: now + DEVICE_CACHE_TTL_MS,
+		};
+		currentDevices.set(userId, entry);
+	}
+	try {
+		let currentDevice = await entry.lookup;
+		const device = await http.device(currentDevice.id, accessToken);
+		const sidesKey = `${device.leftUserId ?? ""}:${device.rightUserId ?? ""}`;
+		if (entry.sidesKey !== undefined && entry.sidesKey !== sidesKey) {
+			const refreshed: CachedDevice = {
+				lookup: http.currentDevice(userId, accessToken),
+				expiresAt: Date.now() + DEVICE_CACHE_TTL_MS,
+				sidesKey,
+			};
+			currentDevices.set(userId, refreshed);
+			try {
+				currentDevice = await refreshed.lookup;
+			} catch (error) {
+				invalidateDeviceId(userId, refreshed);
+				throw error;
+			}
+		} else {
+			entry.sidesKey = sidesKey;
+		}
+		return { currentDevice, device };
+	} catch (error) {
+		invalidateDeviceId(userId, entry);
+		throw error;
+	}
+};
+
 export const getCurrentState = async (
 	accessToken: AccessToken,
 ): Promise<CurrentState> => {
-	const currentDevice = await http.currentDevice(
-		accessToken.userId,
-		accessToken,
-	);
-	const device = await http.device(currentDevice.id, accessToken);
+	const { currentDevice, device } = await getDevice(accessToken);
 	const time = new Date().toISOString();
+	const online = device.online ?? true;
 	const timeZone = device.timezone || currentDevice.timeZone || "UTC";
 
 	if (currentDevice.side === "solo") {
@@ -116,10 +175,11 @@ export const getCurrentState = async (
 				? "right"
 				: "left";
 		const reading = soloSide === "left" ? left : right;
-		return { left: reading, right: reading, timeZone, soloSide };
+		return { online, left: reading, right: reading, timeZone, soloSide };
 	}
 
 	return {
+		online,
 		left: readSide(device, "left", time),
 		right: readSide(device, "right", time),
 		timeZone,
@@ -127,11 +187,19 @@ export const getCurrentState = async (
 	};
 };
 
-export const setCurrentHeatingLevel = (
+export const setCurrentHeatingLevel = async (
 	accessToken: AccessToken,
 	userId: UserId,
 	level: HeatingLevel,
-): Promise<void> => http.setTemperature(userId, level, accessToken);
+): Promise<void> => {
+	const lookup = currentDevices.get(accessToken.userId);
+	try {
+		await http.setTemperature(userId, level, accessToken);
+	} catch (error) {
+		invalidateDeviceId(accessToken.userId, lookup);
+		throw error;
+	}
+};
 
 export const getExpectedState = async (
 	id: SessionId,

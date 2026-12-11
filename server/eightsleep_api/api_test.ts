@@ -1,5 +1,10 @@
 import { assertEquals } from "@std/assert";
-import { DeviceResponse, Temperature, UserResponse } from "./model/index.ts";
+import {
+	DeviceResponse,
+	HeatingLevel,
+	Temperature,
+	UserResponse,
+} from "./model/index.ts";
 
 Deno.test("User schema matches the json fixture", async () => {
 	const userJson = await Deno.readTextFile("./fixtures/user.json");
@@ -50,4 +55,13 @@ Deno.test("User schema accepts solo devices", async () => {
 	const input = JSON.parse(await Deno.readTextFile("./fixtures/user.json"));
 	input.user.currentDevice.side = "solo";
 	assertEquals(UserResponse.parse(input).user.currentDevice.side, "solo");
+});
+
+Deno.test("heating level accepts only integers between -100 and 100", () => {
+	for (const level of [-100, 0, 100]) {
+		assertEquals(HeatingLevel.parse(level), level);
+	}
+	for (const level of [-101, -10.5, 0.1, 101]) {
+		assertEquals(HeatingLevel.safeParse(level).success, false);
+	}
 });

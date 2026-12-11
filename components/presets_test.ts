@@ -4,19 +4,19 @@ import {
 	temperatureToHeatingLevel,
 } from "../server/temperature.ts";
 import {
+	DEFAULT_SCHEDULE,
+	matchingPreset,
+	PRESETS,
+	temperatureRange,
+} from "./presets.ts";
+import {
 	GRAPH_MAX_TEMPERATURE,
 	GRAPH_MIN_TEMPERATURE,
 	MAX_POINTS,
 	MIN_POINTS,
 	nightMinutes,
 	type Schedule,
-} from "./Graph.tsx";
-import {
-	DEFAULT_SCHEDULE,
-	matchingPreset,
-	PRESETS,
-	temperatureRange,
-} from "./presets.ts";
+} from "./schedule_points.ts";
 
 Deno.test("offers Cold, Cool and Neutral, coldest first", () => {
 	assertEquals(

@@ -36,9 +36,10 @@ night; the fill is tinted warm where the curve is high and cool where it dips.
 
 | Action | Gesture |
 | --- | --- |
-| Change a temperature | Drag a handle up or down (snaps to 0.5 °C) |
-| Add a schedule point | Double-click an empty gap on the curve |
-| Remove a point | Double-click its handle |
+| Change a temperature | Drag a handle or choose a temperature in **Edit points** (0.5 °C steps) |
+| Change a point time or extend the night | Open **Edit points**, choose a point (including **Start** or **End**), and select a time (15-minute steps) |
+| Add a schedule point | Double-click a gap or choose **Add point** in **Edit points** |
+| Remove a point | Double-click its handle or select it in **Edit points** and choose **Remove point** |
 | Load a preset | Click **Cold**, **Cool** or **Neutral** under the graph |
 | Switch side | **Left / Right** toggle above the graph |
 | Switch theme | Sun / moon button (top right) |
@@ -59,8 +60,8 @@ The same component, in light mode:
      (`server/schedule.ts`) — the curve repeats every night, and outside the
      window between its first and last point the pod is left alone,
    - reads the pod's current target heating level from the Eight Sleep API, and
-   - writes the new heating level back to the pod if they differ. A pod that is
-     switched off is not turned on.
+   - writes the new heating level when the pod is online and the target heating
+     level differs. The control loop leaves a switched-off pod off.
 
 Temperatures (13–30 °C in the UI) are mapped to Eight Sleep's internal heating
 levels (−100…100) via the table in `server/constants.ts`.
@@ -103,6 +104,9 @@ Other tasks:
 | `deno task build` | Production build into `_fresh/` |
 | `deno task start` | Serve the build with `--unstable-kv --unstable-cron` |
 | `deno task check` | Biome lint + format (writes fixes) |
+| `deno task test` | Run unit tests |
+| `deno task typecheck` | Check TypeScript types |
+| `deno task ci` | Run Biome, type checking and tests without writing fixes |
 
 ## Project structure
 

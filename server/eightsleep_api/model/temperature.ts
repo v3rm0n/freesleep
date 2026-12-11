@@ -1,6 +1,6 @@
 import * as z from "zod/v4";
 
-export const HeatingLevel = z.number().min(-100).max(100);
+export const HeatingLevel = z.number().int().min(-100).max(100);
 
 export type HeatingLevel = z.infer<typeof HeatingLevel>;
 

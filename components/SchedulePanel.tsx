@@ -1,14 +1,19 @@
 import type { ComponentChildren } from "preact";
+import { useState } from "preact/hooks";
 import type { Side } from "../server/eightsleep_api/model/index.ts";
-import {
-	formatTemperature,
-	Graph,
-	type NowMarker,
-	type Schedule,
-	type Temperature,
-} from "./Graph.tsx";
+import { Graph, type NowMarker } from "./Graph.tsx";
 import PaperProvider from "./Paper.tsx";
 import { matchingPreset, PRESETS, temperatureRange } from "./presets.ts";
+import {
+	editableTimes,
+	formatTemperature,
+	GRAPH_MAX_TEMPERATURE,
+	GRAPH_MIN_TEMPERATURE,
+	MIN_POINTS,
+	nextPoint,
+	type Schedule,
+	type Temperature,
+} from "./schedule_points.ts";
 import type { Theme } from "./theme.ts";
 
 export const SIDES: readonly Side[] = ["left", "right"];
@@ -45,24 +50,34 @@ interface LiveReadingProps {
 	active: boolean;
 	current: Temperature;
 	target: Temperature;
+	online?: boolean;
 }
 
 /** The pod's live reading for the selected side. */
-export const LiveReading = ({ active, current, target }: LiveReadingProps) => (
-	<span class="live" title="Refreshes every minute while the page is open">
+export const LiveReading = ({
+	active,
+	current,
+	target,
+	online = true,
+}: LiveReadingProps) => (
+	<span class="live" role="status">
 		<span
-			class={active ? "live-dot" : "live-dot live-dot--off"}
+			class={online && active ? "live-dot" : "live-dot live-dot--off"}
 			aria-hidden="true"
 		/>
-		{active ? (
-			<span>
-				Pod at <strong>{formatTemperature(current)}</strong> · target{" "}
-				{formatTemperature(target)}
-			</span>
+		{online ? (
+			active ? (
+				<span>
+					Pod at <strong>{formatTemperature(current)}</strong> · target{" "}
+					{formatTemperature(target)}
+				</span>
+			) : (
+				<span>
+					Pod off · <strong>{formatTemperature(current)}</strong>
+				</span>
+			)
 		) : (
-			<span>
-				Pod off · <strong>{formatTemperature(current)}</strong>
-			</span>
+			<span>Pod offline</span>
 		)}
 	</span>
 );
@@ -106,6 +121,120 @@ const Presets = ({ data, onChange }: PresetsProps) => {
 	);
 };
 
+const TEMPERATURE_OPTIONS = Array.from(
+	{ length: (GRAPH_MAX_TEMPERATURE - GRAPH_MIN_TEMPERATURE) * 2 + 1 },
+	(_, index) => GRAPH_MIN_TEMPERATURE + index / 2,
+);
+
+interface PointEditorProps {
+	data: Schedule;
+	onChange: (data: Schedule) => void;
+}
+
+const PointEditor = ({ data, onChange }: PointEditorProps) => {
+	const [selected, setSelected] = useState(0);
+	const index = Math.min(selected, data.length - 1);
+	const [time, temperature] = data[index];
+	const temperatures = [...new Set([...TEMPERATURE_OPTIONS, temperature])].sort(
+		(a, b) => a - b,
+	);
+	const insertion = nextPoint(data);
+	const canRemove = data.length > MIN_POINTS;
+
+	const updatePoint = (point: Schedule[number]) =>
+		onChange(data.map((current, i) => (i === index ? point : current)));
+
+	const addPoint = () => {
+		if (!insertion) return;
+		const updated = [...data];
+		updated.splice(insertion.index, 0, insertion.point);
+		setSelected(insertion.index);
+		onChange(updated);
+	};
+
+	const removePoint = () => {
+		if (!canRemove) return;
+		setSelected(Math.min(index, data.length - 2));
+		onChange(data.filter((_, i) => i !== index));
+	};
+
+	return (
+		<>
+			<div class="point-fields">
+				<label>
+					Point
+					<select
+						value={index}
+						onChange={(event) => setSelected(Number(event.currentTarget.value))}
+					>
+						{data.map(([time], i) => {
+							const label =
+								i === 0
+									? "Start"
+									: i === data.length - 1
+										? "End"
+										: `Point ${i + 1}`;
+							return (
+								<option key={i} value={i}>
+									{label} · {time}
+								</option>
+							);
+						})}
+					</select>
+				</label>
+				<label>
+					Time
+					<select
+						value={time}
+						onChange={(event) =>
+							updatePoint([event.currentTarget.value, temperature])
+						}
+					>
+						{editableTimes(data, index).map((option) => (
+							<option key={option} value={option}>
+								{option}
+							</option>
+						))}
+					</select>
+				</label>
+				<label>
+					Temperature
+					<select
+						value={temperature}
+						onChange={(event) =>
+							updatePoint([time, Number(event.currentTarget.value)])
+						}
+					>
+						{temperatures.map((option) => (
+							<option key={option} value={option}>
+								{formatTemperature(option)}C
+							</option>
+						))}
+					</select>
+				</label>
+			</div>
+			<div class="point-actions">
+				<button
+					type="button"
+					class="button"
+					aria-disabled={!insertion}
+					onClick={addPoint}
+				>
+					Add point
+				</button>
+				<button
+					type="button"
+					class="button"
+					aria-disabled={!canRemove}
+					onClick={removePoint}
+				>
+					Remove point
+				</button>
+			</div>
+		</>
+	);
+};
+
 interface SchedulePanelProps {
 	side: Side;
 	onSideChange?: (side: Side) => void;
@@ -143,11 +272,15 @@ export const SchedulePanel = ({
 			/>
 		</PaperProvider>
 		<Presets data={data} onChange={onChange} />
+		<details class="point-editor">
+			<summary>Edit points</summary>
+			<PointEditor key={side} data={data} onChange={onChange} />
+		</details>
 		<p class="hint">
-			Drag a handle to change its temperature.{" "}
-			<span class="nowrap">Double-click</span> or{" "}
-			<span class="nowrap">double-tap</span> an empty spot to add a point, or a
-			handle to remove it.
+			Choose Start or End in Edit points to change the night window. Drag a
+			handle to change its temperature. <span class="nowrap">Double-click</span>{" "}
+			or <span class="nowrap">double-tap</span> an empty spot to add a point, or
+			a handle to remove it.
 		</p>
 	</section>
 );

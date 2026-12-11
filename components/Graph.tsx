@@ -1,18 +1,22 @@
 import type * as paper from "paper";
 import { useEffect, useRef } from "preact/hooks";
-import { minimumTemperature } from "../server/constants.ts";
-import { nightMinutes } from "../server/schedule.ts";
-
-export { nightMinutes } from "../server/schedule.ts";
-
 import { usePaper } from "./Paper.tsx";
+import {
+	clampTemperature,
+	formatTemperature,
+	GRAPH_MAX_TEMPERATURE,
+	GRAPH_MIN_TEMPERATURE,
+	gradientColdFraction,
+	MAX_POINTS,
+	MIN_POINTS,
+	nightMinutes,
+	pointBetween,
+	type Schedule,
+	snapTemperature,
+	type Temperature,
+	type Time,
+} from "./schedule_points.ts";
 import type { Theme } from "./theme.ts";
-
-export type Time = string;
-export type Temperature = number;
-
-/** A side's schedule: a wall-clock time and a temperature per point. */
-export type Schedule = [Time, Temperature][];
 
 export interface NowMarker {
 	time: Time;
@@ -29,19 +33,6 @@ interface GraphProps {
 	label?: string;
 }
 
-const MINUTES_PER_DAY = 24 * 60;
-
-const pad2 = (n: number) => n.toString().padStart(2, "0");
-
-const minutesToTime = (mins: number): Time => {
-	const wrapped =
-		((Math.round(mins) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
-	return `${pad2(Math.floor(wrapped / 60))}:${pad2(wrapped % 60)}`;
-};
-
-export const MIN_POINTS = 2;
-export const MAX_POINTS = 12;
-
 // The scene is authored in a fixed 400×300 space and scaled to the canvas.
 const SCENE_WIDTH = 400;
 const SCENE_HEIGHT = 300;
@@ -50,21 +41,9 @@ const AXIS_RIGHT_X = 375;
 const AXIS_TOP_Y = 30;
 const AXIS_BOTTOM_Y = 275;
 
-// Temperature range the graph can display. Eight Sleep levels reach 44 °C, but
-// the UI deliberately offers the sleeping range only.
-export const GRAPH_MIN_TEMPERATURE = minimumTemperature;
-export const GRAPH_MAX_TEMPERATURE = 30;
 const GRAPH_TEMPERATURE_SPAN = GRAPH_MAX_TEMPERATURE - GRAPH_MIN_TEMPERATURE;
 const AXIS_HEIGHT = AXIS_BOTTOM_Y - AXIS_TOP_Y;
 
-export const clampTemperature = (t: number) =>
-	Math.max(GRAPH_MIN_TEMPERATURE, Math.min(GRAPH_MAX_TEMPERATURE, t));
-const snapTemperature = (t: number) => Math.round(t * 2) / 2; // 0.5°C steps
-const roundTemperature = (t: number) => Math.round(t * 10) / 10;
-
-/** Formats a temperature for display, e.g. "16.5°". */
-export const formatTemperature = (t: Temperature): string =>
-	`${roundTemperature(t)}°`;
 const temperatureToY = (temp: number): number =>
 	AXIS_BOTTOM_Y -
 	((clampTemperature(temp) - GRAPH_MIN_TEMPERATURE) / GRAPH_TEMPERATURE_SPAN) *
@@ -76,8 +55,6 @@ const yToTemperature = (y: number): number =>
 // Horizontal gridlines (and their labels) within the displayed range.
 const GRID_TEMPERATURES = [15, 20, 25, 30];
 
-// Below this (unscaled) y the fill/line gradient is fully "cold".
-const GRADIENT_COLD_Y = 170;
 // Double-clicking within this (unscaled) distance of a handle removes it.
 const REMOVE_HIT_DISTANCE = 16;
 const TAP_DISTANCE = 8;
@@ -165,12 +142,14 @@ export const Graph = ({
 	const paletteRef = useRef<Palette | null>(null);
 	const curveSegmentsRef = useRef<paper.Segment[]>([]);
 	const scaleRef = useRef<{ x: number; y: number }>({ x: 1, y: 1 });
-	// Set when a structural/drag change drives an onChange so the controlled
-	// re-render doesn't replay the load tween.
+	// A completed drag is applied immediately on the controlled re-render.
 	const skipTweenRef = useRef(false);
-	const dragStateRef = useRef<{ start: paper.Point; moved: boolean } | null>(
-		null,
-	);
+	const dragRef = useRef<{
+		index: number;
+		start: paper.Point;
+		moved: boolean;
+		temperature?: number;
+	} | null>(null);
 	const tweenRef = useRef<paper.Tween | null>(null);
 	const sceneDataRef = useRef(data);
 
@@ -301,7 +280,7 @@ export const Graph = ({
 
 		for (const segment of curveSegments) {
 			const point = segment.point;
-			const t = Math.max(0, Math.min(1, point.y / (GRADIENT_COLD_Y * scaleY)));
+			const t = gradientColdFraction(yToTemperature(point.y / scaleY));
 
 			let r: number, g: number, b: number, f: number;
 
@@ -529,54 +508,54 @@ export const Graph = ({
 		allElementsRef.current = allElements;
 
 		const onMouseDown = (event: paper.MouseEvent) => {
+			if (!onChangeRef.current || curveSegmentsRef.current.length === 0) return;
 			if (tweenRef.current) {
 				stopTween();
 				placeCurve(dataRef.current);
 			}
-			dragStateRef.current = { start: event.point.clone(), moved: false };
+			dragRef.current = {
+				index: nearestIndex(
+					curveSegmentsRef.current.map((segment) => segment.point.x),
+					event.point.x,
+				),
+				start: event.point.clone(),
+				moved: false,
+			};
 		};
 
-		// Drag anywhere: the handle nearest to the cursor's x follows its y.
+		// Drag vertically from the handle nearest to where the drag began.
 		const onMouseDrag = (event: paper.MouseEvent) => {
-			const curveSegments = curveSegmentsRef.current;
-			const drag = dragStateRef.current;
-			if (!drag || curveSegments.length === 0) return;
+			const drag = dragRef.current;
+			if (!drag || curveSegmentsRef.current.length === 0) return;
 			if (!drag.moved && event.point.getDistance(drag.start) <= TAP_DISTANCE)
 				return;
+			stopTween();
 			const scaleY = scaleRef.current.y;
-
-			const index = nearestIndex(
-				curveSegments.map((segment) => segment.point.x),
-				event.point.x,
+			const temperature = snapTemperature(
+				yToTemperature(event.point.y / scaleY),
 			);
 			drag.moved = true;
-			setActiveNode(index);
-
-			// Clamp to the displayed range and snap to 0.5°C steps.
-			const temperature = snapTemperature(
-				clampTemperature(yToTemperature(event.point.y / scaleY)),
-			);
-			curveSegments[index].point.y = temperatureToY(temperature) * scaleY;
+			drag.temperature = temperature;
+			setActiveNode(drag.index);
+			curveSegmentsRef.current[drag.index].point.y =
+				temperatureToY(temperature) * scaleY;
 			refreshGraph();
 		};
 
 		const onMouseUp = () => {
-			const drag = dragStateRef.current;
-			const onChange = onChangeRef.current;
-			dragStateRef.current = null;
+			const drag = dragRef.current;
+			dragRef.current = null;
 			setActiveNode(-1);
+			if (drag?.temperature === undefined) return;
 
-			if (drag?.moved && onChange) {
-				const scaleY = scaleRef.current.y;
-				const updatedData: Schedule = dataRef.current.map(([time], i) => [
+			const temperature = drag.temperature;
+			skipTweenRef.current = true;
+			onChangeRef.current?.(
+				dataRef.current.map(([time, previous], index) => [
 					time,
-					roundTemperature(
-						yToTemperature(curveSegmentsRef.current[i].point.y / scaleY),
-					),
-				]);
-				skipTweenRef.current = true;
-				onChange(updatedData);
-			}
+					index === drag.index ? temperature : previous,
+				]),
+			);
 		};
 
 		const editPoint = (point: paper.Point) => {
@@ -593,6 +572,7 @@ export const Graph = ({
 					REMOVE_HIT_DISTANCE,
 			);
 
+			// Remove the point under the cursor (keep at least MIN_POINTS).
 			if (hit !== -1) {
 				if (current.length > MIN_POINTS) {
 					onChange(current.filter((_, i) => i !== hit));
@@ -604,18 +584,10 @@ export const Graph = ({
 			const positions = getXPositions(current.length);
 			const next = positions.findIndex((x) => x > ux);
 			if (next <= 0 || ux <= positions[0]) return;
-			const previousMinute = nightMinutes(current[next - 1][0]);
-			const nextMinute = nightMinutes(current[next][0]);
-			if (nextMinute - previousMinute <= 1) return;
-			const time = minutesToTime((previousMinute + nextMinute) / 2);
-			if (current.some(([existing]) => existing === time)) return;
-
-			const temperature = snapTemperature(clampTemperature(yToTemperature(uy)));
-			onChange([
-				...current.slice(0, next),
-				[time, temperature],
-				...current.slice(next),
-			]);
+			const inserted = pointBetween(current[next - 1], current[next]);
+			if (!inserted) return;
+			inserted[1] = snapTemperature(yToTemperature(uy));
+			onChange([...current.slice(0, next), inserted, ...current.slice(next)]);
 		};
 
 		const view = paper.view;
@@ -651,7 +623,7 @@ export const Graph = ({
 		};
 		const onPointerCancel = () => {
 			contact = lastTap = null;
-			dragStateRef.current = null;
+			dragRef.current = null;
 			setActiveNode(-1);
 			placeCurve(dataRef.current);
 		};
@@ -704,7 +676,7 @@ export const Graph = ({
 
 		return () => {
 			stopTween();
-			dragStateRef.current = null;
+			dragRef.current = null;
 			view.onMouseDown = null;
 			view.onMouseDrag = null;
 			view.onMouseUp = null;
@@ -732,10 +704,10 @@ export const Graph = ({
 
 		const jump =
 			skipTweenRef.current ||
-			dragStateRef.current ||
+			dragRef.current !== null ||
 			matchMedia("(prefers-reduced-motion: reduce)").matches;
 		skipTweenRef.current = false;
-		dragStateRef.current = null;
+		dragRef.current = null;
 		if (jump) {
 			setActiveNode(-1);
 			placeCurve(data);

@@ -1,5 +1,5 @@
 import { temperatureToHeatingLevel } from "../server/temperature.ts";
-import type { Schedule, Temperature } from "./Graph.tsx";
+import type { Schedule, Temperature } from "./schedule_points.ts";
 
 /** A built-in night curve that can be loaded into a side with one click. */
 export interface Preset {

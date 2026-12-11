@@ -1,8 +1,8 @@
 import { useState } from "preact/hooks";
-import type { Schedule } from "../components/Graph.tsx";
 import { DEFAULT_SCHEDULE } from "../components/presets.ts";
 import { LiveReading, SchedulePanel } from "../components/SchedulePanel.tsx";
 import { ThemeToggle, TopBar } from "../components/Shell.tsx";
+import type { Schedule } from "../components/schedule_points.ts";
 import { useResolvedTheme } from "../components/theme.ts";
 import type { Side } from "../server/eightsleep_api/model/index.ts";
 

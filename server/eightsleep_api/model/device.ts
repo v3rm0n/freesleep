@@ -12,6 +12,7 @@ const KelvinSettings = z.object({
 // vary across Pod generations and firmware versions.
 export const Device = z.object({
 	deviceId: z.string().nullish(),
+	online: z.boolean().nullish(),
 	timezone: z.string().nullish(),
 	leftUserId: UserId.nullish(),
 	leftHeatingLevel: z.number().nullish(),

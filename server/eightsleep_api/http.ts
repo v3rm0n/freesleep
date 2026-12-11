@@ -6,11 +6,8 @@ import {
 	DeviceResponse,
 	type HeatingLevel,
 	type Login,
-	Temperature,
 	TokenResponse,
-	type User,
 	type UserId,
-	UserResponse,
 } from "./model/index.ts";
 
 const AUTH_API_URL = "https://auth-api.8slp.net/v1/tokens";
@@ -87,15 +84,6 @@ export const login = async (login: Login): Promise<AccessToken> => {
 	return { ...token, expires_at: Date.now() + token.expires_in * 1000 };
 };
 
-export const me = async (accessToken: AccessToken): Promise<User> => {
-	const response = await requestJson(
-		UserResponse,
-		`${CLIENT_API_URL}/users/me`,
-		accessToken,
-	);
-	return response.user;
-};
-
 export const device = async (
 	deviceId: string,
 	accessToken: AccessToken,
@@ -107,16 +95,6 @@ export const device = async (
 	);
 	return response.result;
 };
-
-export const getTemperature = (
-	userId: UserId,
-	accessToken: AccessToken,
-): Promise<Temperature> =>
-	requestJson(
-		Temperature,
-		`${APP_API_URL}/users/${userId}/temperature`,
-		accessToken,
-	);
 
 export const setTemperature = async (
 	userId: UserId,
