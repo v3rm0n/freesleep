@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertNotEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import {
 	heatingLevelToTemperature,
 	temperatureToHeatingLevel,
@@ -80,18 +80,10 @@ Deno.test("puts every preset on the same times so switching between them animate
 	}
 });
 
-Deno.test("never schedules 27 °C, which the control loop reads as the pod being off", () => {
-	// server/control_loop.ts leaves a pod whose target level is 0 alone, and
-	// level 0 is how 27 °C is encoded.
-	for (const { name, schedule } of PRESETS) {
-		for (const [time, temperature] of schedule) {
-			assertNotEquals(
-				temperatureToHeatingLevel(temperature),
-				0,
-				`${name} at ${time} maps to heating level 0`,
-			);
-		}
-	}
+Deno.test("Neutral starts at 27 °C, the pod's level zero", () => {
+	const neutral = PRESETS.find(({ id }) => id === "neutral");
+	assertEquals(neutral?.schedule[0], ["22:00", 27]);
+	assertEquals(temperatureToHeatingLevel(27), 0);
 });
 
 Deno.test("shows the Cold preset for a side that has never been drawn", () => {

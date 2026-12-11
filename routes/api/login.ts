@@ -6,9 +6,6 @@ import type { AccessToken } from "../../server/eightsleep_api/model/index.ts";
 import { createSession } from "../../server/session.ts";
 import { define } from "../../utils.ts";
 
-// Eight Sleep statuses that mean the credentials themselves were rejected.
-const REJECTED_STATUSES = new Set([400, 401, 403]);
-
 export const handler = define.handlers({
 	async POST(ctx) {
 		const parsed = Credentials.safeParse(
@@ -26,10 +23,7 @@ export const handler = define.handlers({
 			accessToken = await requestAccessToken(credentials);
 		} catch (error) {
 			console.error(`Login failed for ${credentials.username}:`, error);
-			if (
-				error instanceof EightSleepApiError &&
-				REJECTED_STATUSES.has(error.status)
-			) {
+			if (error instanceof EightSleepApiError && error.isAuthRejection) {
 				return Response.json(
 					{ message: "Eight Sleep rejected these credentials" },
 					{ status: 401 },

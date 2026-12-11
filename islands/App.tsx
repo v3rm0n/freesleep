@@ -1,17 +1,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../components/client.ts";
-import {
-	formatTime,
-	NIGHT_CROSSOVER_HOUR,
-	type Schedule,
-	type Time,
-} from "../components/Graph.tsx";
+import { clampTemperature, type Schedule } from "../components/Graph.tsx";
 import { Login, Unavailable } from "../components/Login.tsx";
 import { DEFAULT_SCHEDULE } from "../components/presets.ts";
 import { LiveReading, SchedulePanel } from "../components/SchedulePanel.tsx";
 import { Notice, ThemeToggle, TopBar } from "../components/Shell.tsx";
 import { useResolvedTheme } from "../components/theme.ts";
 import type { Side } from "../server/eightsleep_api/model/index.ts";
+import { wallClockSchedule, wallClockTime } from "../server/schedule.ts";
 import type {
 	CurrentState,
 	ExpectedState,
@@ -31,6 +27,7 @@ const DEFAULT_SCHEDULES: Schedules = {
 
 type Session =
 	| { status: "checking" }
+	| { status: "signing-out" }
 	| { status: "signed-out" }
 	| { status: "unavailable" }
 	| { status: "ready"; current: CurrentState };
@@ -42,32 +39,22 @@ const REFRESH_INTERVAL_MS = 60_000;
 // How long the "Saved" confirmation stays visible.
 const SAVED_NOTICE_MS = 2_000;
 
-// Schedule points travel as ISO timestamps: "HH:MM" on today's date, or on
-// tomorrow's for times before the night crossover, so a night sorts in order.
-// The server only looks at the time of day (see server/schedule.ts).
-const timeToISODateTime = (time: Time): string => {
-	const [hours, minutes] = time.split(":").map(Number);
-	const date = new Date();
-	date.setHours(hours, minutes, 0, 0);
-	if (hours < NIGHT_CROSSOVER_HOUR) {
-		date.setDate(date.getDate() + 1);
-	}
-	return date.toISOString();
-};
+type ScheduleLoad =
+	| { status: "loading" | "error" }
+	| { status: "loaded"; schedules: Schedules };
 
-// A side's saved points as graph data, or the default curve when the side has
-// never been drawn.
-const toSchedule = ({ levels }: ExpectedStateSide): Schedule => {
-	if (levels.length === 0) {
-		return DEFAULT_SCHEDULE;
-	}
-	return [...levels]
-		.sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
-		.map(({ time, level }) => [
-			formatTime(new Date(time)),
-			heatingLevelToTemperature(level),
-		]);
-};
+const IDLE_SAVES: Record<Side, SaveStatus> = { left: "idle", right: "idle" };
+
+const toSchedule = (
+	{ levels }: ExpectedStateSide,
+	timeZone: string,
+): Schedule =>
+	levels.length === 0
+		? DEFAULT_SCHEDULE
+		: wallClockSchedule(levels, timeZone).map(({ time, level }) => [
+				time,
+				clampTemperature(heatingLevelToTemperature(level)),
+			]);
 
 interface SaveIndicatorProps {
 	status: SaveStatus;
@@ -97,32 +84,42 @@ const SaveIndicator = ({ status, onRetry }: SaveIndicatorProps) => {
 
 export default function App() {
 	const [session, setSession] = useState<Session>({ status: "checking" });
-	const [schedules, setSchedules] = useState<Schedules>(DEFAULT_SCHEDULES);
+	const [scheduleLoad, setScheduleLoad] = useState<ScheduleLoad>({
+		status: "loading",
+	});
 	const [currentSide, setCurrentSide] = useState<Side>("left");
 	const [theme, toggleTheme] = useResolvedTheme();
-	const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
-	// The last change that failed to save, so it can be retried.
-	const failedSaveRef = useRef<{ side: Side; data: Schedule } | null>(null);
-	// Only the most recent save reports its outcome.
-	const saveSequenceRef = useRef(0);
+	const [saveStatus, setSaveStatus] = useState(IDLE_SAVES);
+	const generation = useRef(0);
+	const refreshSequence = useRef(0);
+	const saveQueue = useRef<Partial<Record<Side, Promise<void>>>>({});
 
-	// Reads the pod's current state. On the first call this decides between the
-	// app and the login screen; later calls only refresh the live reading.
+	const clearSession = (status: "signed-out" | "signing-out") => {
+		generation.current++;
+		saveQueue.current = {};
+		setScheduleLoad({ status: "loading" });
+		setSaveStatus(IDLE_SAVES);
+		setSession({ status });
+	};
+
 	const refreshCurrentState = async () => {
+		const epoch = generation.current;
+		const sequence = ++refreshSequence.current;
+		const isCurrent = () =>
+			generation.current === epoch && refreshSequence.current === sequence;
 		try {
 			const response = await api.getState();
-			if (response.ok) {
-				const current = (await response.json()) as CurrentState;
-				setSession({ status: "ready", current });
-			} else if (response.status === 401) {
-				setSession({ status: "signed-out" });
-			} else {
-				console.error(`Could not read the pod's state (${response.status})`);
-				setSession((previous) =>
-					previous.status === "ready" ? previous : { status: "unavailable" },
-				);
+			if (!isCurrent()) return;
+			if (response.status === 401) {
+				clearSession("signed-out");
+				return;
 			}
+			if (!response.ok) throw new Error(`Unexpected status ${response.status}`);
+
+			const current = (await response.json()) as CurrentState;
+			if (isCurrent()) setSession({ status: "ready", current });
 		} catch (error) {
+			if (!isCurrent()) return;
 			console.error("Could not read the pod's state:", error);
 			setSession((previous) =>
 				previous.status === "ready" ? previous : { status: "unavailable" },
@@ -132,15 +129,21 @@ export default function App() {
 
 	useEffect(() => {
 		refreshCurrentState();
+		return () => {
+			generation.current++;
+			saveQueue.current = {};
+		};
 	}, []);
 
 	const isReady = session.status === "ready";
-
-	// Keep the live reading fresh while the page is visible.
 	useEffect(() => {
 		if (!isReady) return;
+		const epoch = generation.current;
 		const refreshIfVisible = () => {
-			if (document.visibilityState === "visible") {
+			if (
+				generation.current === epoch &&
+				document.visibilityState === "visible"
+			) {
 				refreshCurrentState();
 			}
 		};
@@ -152,97 +155,103 @@ export default function App() {
 		};
 	}, [isReady]);
 
-	const loadSchedules = async () => {
+	const loadSchedules = async (timeZone: string) => {
+		const epoch = generation.current;
+		setScheduleLoad({ status: "loading" });
 		try {
 			const response = await api.getExpectedState();
-			if (!response.ok) {
-				throw new Error(`Unexpected status ${response.status}`);
+			if (generation.current !== epoch) return;
+			if (response.status === 401) {
+				clearSession("signed-out");
+				return;
 			}
+			if (!response.ok) throw new Error(`Unexpected status ${response.status}`);
+
 			const result = (await response.json()) as ExpectedState | null;
-			setSchedules(
-				result
-					? { left: toSchedule(result.left), right: toSchedule(result.right) }
-					: DEFAULT_SCHEDULES,
-			);
+			if (generation.current !== epoch) return;
+			const schedules = result
+				? {
+						left: toSchedule(result.left, timeZone),
+						right: toSchedule(result.right, timeZone),
+					}
+				: DEFAULT_SCHEDULES;
+			setScheduleLoad({ status: "loaded", schedules });
 		} catch (error) {
+			if (generation.current !== epoch) return;
 			console.error("Error loading the schedule:", error);
-			setSchedules(DEFAULT_SCHEDULES);
+			setScheduleLoad({ status: "error" });
 		}
 	};
 
-	// Load the saved schedules once signed in.
 	useEffect(() => {
-		if (isReady) {
-			loadSchedules();
-		}
+		if (session.status === "ready") loadSchedules(session.current.timeZone);
 	}, [isReady]);
 
-	// Let the "Saved" confirmation fade out on its own.
-	useEffect(() => {
-		if (saveStatus !== "saved") return;
-		const timeout = setTimeout(() => setSaveStatus("idle"), SAVED_NOTICE_MS);
-		return () => clearTimeout(timeout);
-	}, [saveStatus]);
-
 	const handleSignOut = async () => {
+		clearSession("signing-out");
 		try {
 			const response = await api.logout();
-			if (!response.ok) {
+			if (!response.ok && response.status !== 401) {
 				console.error(`Failed to sign out (${response.status})`);
 			}
 		} catch (error) {
 			console.error("Error during sign out:", error);
 		} finally {
 			setSession({ status: "signed-out" });
-			setSchedules(DEFAULT_SCHEDULES);
-			setSaveStatus("idle");
 		}
 	};
 
-	const saveSchedule = async (side: Side, data: Schedule) => {
-		const sequence = ++saveSequenceRef.current;
-		setSaveStatus("saving");
-		try {
-			const levels = data.map(([time, temperature]) => ({
-				time: timeToISODateTime(time),
-				level: temperatureToHeatingLevel(temperature),
-			}));
-			const response = await api.setExpectedState(side, { levels });
-			if (!response.ok) {
-				throw new Error(`Unexpected status ${response.status}`);
+	const saveSchedule = (side: Side, data: Schedule) => {
+		const epoch = generation.current;
+		const previous = saveQueue.current[side] ?? Promise.resolve();
+		setSaveStatus((state) => ({ ...state, [side]: "saving" }));
+
+		// Serialize writes on each side and skip queued edits superseded before
+		// their request starts. The other side has its own queue and status.
+		const pending = previous.then(async () => {
+			if (generation.current !== epoch || saveQueue.current[side] !== pending)
+				return;
+			const isLatest = () =>
+				generation.current === epoch && saveQueue.current[side] === pending;
+			try {
+				const levels = data.map(([time, temperature]) => ({
+					time,
+					level: temperatureToHeatingLevel(temperature),
+				}));
+				const response = await api.setExpectedState(side, { levels });
+				if (generation.current !== epoch) return;
+				if (response.status === 401) {
+					clearSession("signed-out");
+					return;
+				}
+				if (!response.ok)
+					throw new Error(`Unexpected status ${response.status}`);
+				if (isLatest()) {
+					setSaveStatus((state) => ({ ...state, [side]: "saved" }));
+					setTimeout(() => {
+						if (isLatest())
+							setSaveStatus((state) => ({ ...state, [side]: "idle" }));
+					}, SAVED_NOTICE_MS);
+				}
+			} catch (error) {
+				if (!isLatest()) return;
+				console.error(`Error saving the ${side} schedule:`, error);
+				setSaveStatus((state) => ({ ...state, [side]: "error" }));
 			}
-			if (sequence === saveSequenceRef.current) {
-				failedSaveRef.current = null;
-				setSaveStatus("saved");
-			}
-		} catch (error) {
-			console.error("Error saving the schedule:", error);
-			if (sequence === saveSequenceRef.current) {
-				failedSaveRef.current = { side, data };
-				setSaveStatus("error");
-			}
-		}
+		});
+		saveQueue.current[side] = pending;
 	};
 
-	const handleTemperatureChange = (data: Schedule) => {
-		// Controlled: adopt the new curve immediately, then persist it.
-		setSchedules((previous) => ({ ...previous, [currentSide]: data }));
-		saveSchedule(currentSide, data);
-	};
-
-	const retrySave = () => {
-		const failed = failedSaveRef.current;
-		if (failed) {
-			saveSchedule(failed.side, failed.data);
-		}
-	};
-
-	if (session.status === "checking") {
+	if (session.status === "checking" || session.status === "signing-out") {
 		return (
 			<div class="app">
 				<TopBar />
 				<Notice busy>
-					<p>Checking your session…</p>
+					<p>
+						{session.status === "signing-out"
+							? "Signing out…"
+							: "Checking your session…"}
+					</p>
 				</Notice>
 			</div>
 		);
@@ -264,14 +273,31 @@ export default function App() {
 				theme={theme}
 				onToggleTheme={toggleTheme}
 				onRetry={refreshCurrentState}
+				onSignOut={handleSignOut}
 			/>
 		);
 	}
 
-	const sideState = session.current[currentSide];
-	const nowMarker = {
-		time: formatTime(new Date()),
-		temperature: heatingLevelToTemperature(sideState.currentLevel.level),
+	const { timeZone, soloSide } = session.current;
+	const side = soloSide ?? currentSide;
+	const sideState = session.current[side];
+	const nowMarker = sideState
+		? {
+				time: wallClockTime(new Date(), timeZone),
+				temperature: heatingLevelToTemperature(sideState.currentLevel.level),
+			}
+		: undefined;
+
+	const handleTemperatureChange = (data: Schedule) => {
+		setScheduleLoad((previous) =>
+			previous.status === "loaded"
+				? {
+						status: "loaded",
+						schedules: { ...previous.schedules, [side]: data },
+					}
+				: previous,
+		);
+		saveSchedule(side, data);
 	};
 
 	return (
@@ -282,26 +308,52 @@ export default function App() {
 					Sign out
 				</button>
 			</TopBar>
-			<main class="main">
-				<SchedulePanel
-					side={currentSide}
-					onSideChange={setCurrentSide}
-					data={schedules[currentSide]}
-					onChange={handleTemperatureChange}
-					now={nowMarker}
-					theme={theme}
-					status={
-						<>
-							<LiveReading
-								active={sideState.isHeating}
-								current={nowMarker.temperature}
-								target={heatingLevelToTemperature(sideState.targetLevel.level)}
-							/>
-							<SaveIndicator status={saveStatus} onRetry={retrySave} />
-						</>
-					}
-				/>
-			</main>
+			{scheduleLoad.status === "loaded" ? (
+				<main class="main">
+					<SchedulePanel
+						side={side}
+						onSideChange={soloSide ? undefined : setCurrentSide}
+						data={scheduleLoad.schedules[side]}
+						onChange={handleTemperatureChange}
+						now={nowMarker}
+						theme={theme}
+						status={
+							<>
+								{sideState && nowMarker && (
+									<LiveReading
+										active={sideState.isHeating}
+										current={nowMarker.temperature}
+										target={heatingLevelToTemperature(
+											sideState.targetLevel.level,
+										)}
+									/>
+								)}
+								<SaveIndicator
+									status={saveStatus[side]}
+									onRetry={() =>
+										saveSchedule(side, scheduleLoad.schedules[side])
+									}
+								/>
+							</>
+						}
+					/>
+				</main>
+			) : scheduleLoad.status === "error" ? (
+				<Notice>
+					<p>Couldn't load your schedules.</p>
+					<button
+						type="button"
+						class="button"
+						onClick={() => loadSchedules(timeZone)}
+					>
+						Try again
+					</button>
+				</Notice>
+			) : (
+				<Notice busy>
+					<p>Loading your schedules…</p>
+				</Notice>
+			)}
 		</div>
 	);
 }

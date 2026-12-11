@@ -22,7 +22,9 @@ export const handler = define.handlers({
 		if (!parsed.success) {
 			return Response.json({ message: "Invalid body" }, { status: 400 });
 		}
-		await setSideExpectedState(token, side.data, parsed.data);
+		if (!(await setSideExpectedState(token, side.data, parsed.data))) {
+			return new Response("Unauthorized", { status: 401 });
+		}
 		return Response.json({ success: true });
 	},
 });

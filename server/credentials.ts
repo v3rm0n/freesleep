@@ -3,7 +3,7 @@ import { openKv } from "./kv.ts";
 import type { SessionId } from "./session.ts";
 
 export const Credentials = z.object({
-	username: z.email(),
+	username: z.string().trim().pipe(z.email()),
 	password: z.string(),
 });
 

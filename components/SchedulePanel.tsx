@@ -108,7 +108,7 @@ const Presets = ({ data, onChange }: PresetsProps) => {
 
 interface SchedulePanelProps {
 	side: Side;
-	onSideChange: (side: Side) => void;
+	onSideChange?: (side: Side) => void;
 	data: Schedule;
 	onChange: (data: Schedule) => void;
 	now?: NowMarker;
@@ -129,7 +129,7 @@ export const SchedulePanel = ({
 }: SchedulePanelProps) => (
 	<section class="panel" aria-label="Temperature schedule">
 		<div class="toolbar">
-			<SideToggle side={side} onChange={onSideChange} />
+			{onSideChange && <SideToggle side={side} onChange={onSideChange} />}
 			{status && <div class="toolbar-status">{status}</div>}
 		</div>
 		<PaperProvider>
@@ -138,7 +138,7 @@ export const SchedulePanel = ({
 				onChange={onChange}
 				now={now}
 				theme={theme}
-				label={`${SIDE_LABELS[side]} side`}
+				label={onSideChange ? `${SIDE_LABELS[side]} side` : undefined}
 				key={`${side}-${data.length}-graph`}
 			/>
 		</PaperProvider>

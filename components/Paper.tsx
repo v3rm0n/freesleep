@@ -39,6 +39,7 @@ export const PaperProvider = ({
 
 	useEffect(() => {
 		let active = true;
+		let scope: (paper.PaperScope & { remove(): void }) | undefined;
 		// paper.js is browser-only, so it's imported lazily here (never during
 		// server-side rendering of the island). The package's `main` entry is the
 		// Node build (paper-full.js, which pulls in `node:module`); the browser
@@ -51,17 +52,23 @@ export const PaperProvider = ({
 			if (!active || !canvasRef.current) {
 				return;
 			}
-			paperScope.setup(canvasRef.current);
-			paperScope.project.currentStyle = {
-				...paperScope.project.currentStyle,
+			// PaperScope.remove() releases its projects, views and scope registry
+			// entry, but is missing from Paper.js's type declarations.
+			scope = new paperScope.PaperScope() as paper.PaperScope & {
+				remove(): void;
+			};
+			scope.setup(canvasRef.current);
+			scope.project.currentStyle = {
+				...scope.project.currentStyle,
 				fontFamily: UI_FONT_FAMILY,
 				fontSize: 12,
 				strokeWidth: 2,
 			};
-			setPaper(paperScope);
+			setPaper(scope);
 		})();
 		return () => {
 			active = false;
+			scope?.remove();
 		};
 	}, []);
 

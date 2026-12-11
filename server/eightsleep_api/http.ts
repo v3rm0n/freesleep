@@ -22,6 +22,7 @@ export class EightSleepApiError extends Error {
 	constructor(
 		readonly status: number,
 		message: string,
+		readonly isAuthRejection = status === 401 || status === 403,
 	) {
 		super(message);
 		this.name = "EightSleepApiError";
@@ -51,6 +52,9 @@ const request = async (
 		throw new EightSleepApiError(
 			response.status,
 			`${init.method ?? "GET"} ${url} failed with status ${response.status}`,
+			response.status === 401 ||
+				response.status === 403 ||
+				(url === AUTH_API_URL && response.status === 400),
 		);
 	}
 	return response;

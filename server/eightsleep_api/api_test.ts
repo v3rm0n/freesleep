@@ -20,3 +20,34 @@ Deno.test("Temperature schema matches the json fixture", async () => {
 	const parsed = Temperature.parse(JSON.parse(temperatureJson));
 	assertEquals(parsed.scheduleType, "timeBased");
 });
+
+Deno.test("Device schema accepts Pod 2 missing phases, away users and encasement", async () => {
+	const { result } = JSON.parse(
+		await Deno.readTextFile("./fixtures/device.json"),
+	);
+	delete result.leftKelvin.phases;
+	delete result.rightKelvin.phases;
+	result.awaySides = {};
+	result.encasementType = null;
+	result.lastFirmwareUpdateStart = "2026-09-07T08:00:00+03:00";
+
+	const { result: device } = DeviceResponse.parse({ result });
+	assertEquals(device.leftKelvin?.active, false);
+	assertEquals(device.rightKelvin?.currentActivity, "off");
+	assertEquals(device.lastFirmwareUpdateStart, result.lastFirmwareUpdateStart);
+});
+
+Deno.test("Device schema accepts an unpaired side and optional device fields", () => {
+	const result = {
+		leftKelvin: { active: true, currentTargetLevel: 0 },
+		rightUserId: null,
+		rightKelvin: null,
+	};
+	assertEquals(DeviceResponse.parse({ result }).result, result);
+});
+
+Deno.test("User schema accepts solo devices", async () => {
+	const input = JSON.parse(await Deno.readTextFile("./fixtures/user.json"));
+	input.user.currentDevice.side = "solo";
+	assertEquals(UserResponse.parse(input).user.currentDevice.side, "solo");
+});

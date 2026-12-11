@@ -1,5 +1,10 @@
 import { assertEquals } from "@std/assert";
-import { activeHeatingState } from "./schedule.ts";
+import {
+	activeHeatingState,
+	wallClockSchedule,
+	wallClockTime,
+} from "./schedule.ts";
+import { ExpectedStateSide } from "./state.ts";
 
 // A typical night, drawn on the evening of 2026-09-06 and crossing midnight.
 const night = [
@@ -12,7 +17,7 @@ const night = [
 ];
 
 const levelAt = (iso: string) =>
-	activeHeatingState(night, new Date(iso))?.level ?? null;
+	activeHeatingState(night, new Date(iso), "UTC")?.level ?? null;
 
 Deno.test("applies the most recent point on the night it was drawn", () => {
 	assertEquals(levelAt("2026-09-06T22:00:00Z"), -75);
@@ -37,7 +42,8 @@ Deno.test("is inactive outside the drawn window", () => {
 Deno.test("ignores the order the points were sent in", () => {
 	const shuffled = [night[3], night[0], night[5], night[1], night[4], night[2]];
 	assertEquals(
-		activeHeatingState(shuffled, new Date("2026-09-30T01:00:00Z"))?.level,
+		activeHeatingState(shuffled, new Date("2026-09-30T01:00:00Z"), "UTC")
+			?.level,
 		-83,
 	);
 });
@@ -51,15 +57,67 @@ Deno.test("handles a curve saved after midnight", () => {
 		{ time: "2026-09-08T04:00:00.000Z", level: -97 },
 	];
 	assertEquals(
-		activeHeatingState(lateEdit, new Date("2026-09-07T01:00:00Z"))?.level,
+		activeHeatingState(lateEdit, new Date("2026-09-07T01:00:00Z"), "UTC")
+			?.level,
 		-83,
 	);
 	assertEquals(
-		activeHeatingState(lateEdit, new Date("2026-09-07T05:00:00Z")),
+		activeHeatingState(lateEdit, new Date("2026-09-07T05:00:00Z"), "UTC"),
 		null,
 	);
 });
 
 Deno.test("returns null for an empty schedule", () => {
-	assertEquals(activeHeatingState([], new Date()), null);
+	assertEquals(activeHeatingState([], new Date(), "UTC"), null);
+});
+
+const tallinn = "Europe/Tallinn";
+const wallClockNight = [
+	{ time: "22:00", level: -30 },
+	{ time: "00:00", level: 0 },
+	{ time: "06:00", level: -20 },
+];
+
+Deno.test("follows the same pod wall clock before and after DST", () => {
+	for (const date of ["2026-10-24T21:00:00Z", "2026-10-27T22:00:00Z"]) {
+		const now = new Date(date);
+		assertEquals(wallClockTime(now, tallinn), "00:00");
+		assertEquals(activeHeatingState(wallClockNight, now, tallinn)?.level, 0);
+	}
+	assertEquals(
+		activeHeatingState(
+			wallClockNight,
+			new Date("2026-10-27T21:59:00Z"),
+			tallinn,
+		)?.level,
+		-30,
+	);
+});
+
+Deno.test("reads legacy and mixed schedules using each saved date's offset", () => {
+	const levels = [
+		{ time: "2026-10-24T19:00:00.000Z", level: -30 },
+		{ time: "00:00", level: 0 },
+		{ time: "2026-10-25T06:00:00+02:00", level: -20 },
+	];
+	assertEquals(ExpectedStateSide.parse({ levels }).levels, levels);
+	assertEquals(wallClockSchedule(levels, tallinn), wallClockNight);
+	assertEquals(
+		activeHeatingState(levels, new Date("2026-10-28T04:00:00Z"), tallinn)
+			?.level,
+		-20,
+	);
+	assertEquals(
+		activeHeatingState(levels, new Date("2026-10-28T04:01:00Z"), tallinn),
+		null,
+	);
+});
+
+Deno.test("validates that wall-clock points use HH:MM and valid hours", () => {
+	for (const time of ["8:00", "24:00", "23:60", "22:00:00"]) {
+		assertEquals(
+			ExpectedStateSide.safeParse({ levels: [{ time, level: 0 }] }).success,
+			false,
+		);
+	}
 });
